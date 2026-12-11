@@ -1,6 +1,6 @@
 # Relic Arena
 
-Relic Arena is the working title for a 2D elemental arena shooter on Roblox. Phase 1 provides the shared movement and collision engine, Base Elemental and Relic of Embers form data, and a 1600 × 700 sandbox definition. The first rendered playtest begins in Phase 2.
+Relic Arena is the working title for a 2D elemental arena shooter on Roblox. The local movement playtest pairs a shared 60 Hz movement and collision engine with a pixel-snapped camera and procedural Base Elemental and Relic of Embers sprites in a 1600 × 700 arena.
 
 ## Layout
 
@@ -10,7 +10,7 @@ Relic Arena is the working title for a 2D elemental arena shooter on Roblox. Pha
 | `src/server` | `ServerScriptService.Server` |
 | `src/client` | `StarterPlayer.StarterPlayerScripts.Client` |
 
-The server entry point disables automatic character spawning, and the client hides the default health and backpack UI. The arena is currently level data, so Play in Studio starts without a visible arena or controlled character.
+The server entry point disables automatic Roblox character spawning. The playtest runs the shared simulation on the client and draws the arena and elemental in a `ScreenGui`.
 
 ## Build and verify
 
@@ -32,7 +32,11 @@ The script accepts CLI tools on PATH or under these local directories.
 
 Save the [matching Roblox API definitions](https://raw.githubusercontent.com/JohnnyMorganz/luau-lsp/1.70.1/scripts/globalTypes.None.d.luau) as `.tools/luau-lsp/roblox.d.luau`. Rokit users can install the pinned Rojo version with `rokit install`.
 
-Open the generated place locally in Studio for a build inspection. For live editing, start `rojo serve` or `.\.tools\rojo\rojo.exe serve` from the repo root and connect using the [Rojo Studio plugin](https://rojo.space/docs/v7/getting-started/installation/).
+## Local movement playtest
+
+Open `build/RelicArena.rbxlx` in Roblox Studio and choose **Play**. Move with **A/D**, aim with the mouse, and jump with **W/Space**. Press **S** to drop through one-way ledges or hold it to crawl as the Base Elemental. Use **B** to swap forms, **T** to swap teams, **R** to reset to spawn, and **F3** to show position, velocity, air jumps, the pit fall counter, and the player collision box. Form and team swaps reset the player to spawn. The pit returns the player to their team's spawn.
+
+For live editing, start `rojo serve` or `.\.tools\rojo\rojo.exe serve` from the repo root and connect using the Rojo Studio plugin. Install the plugin from the pinned CLI with `rojo plugin install` or `.\.tools\rojo\rojo.exe plugin install`. [Rojo installation](https://rojo.space/docs/v7/getting-started/installation/)
 
 ## Simulation contract
 
