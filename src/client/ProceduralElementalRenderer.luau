@@ -130,7 +130,14 @@ function Renderer.new(parent: Frame)
 	local lastTeam: string? = nil
 	local colors = table.create(5, 0)
 
-	local function draw(state: PlayerState.State, position: Vector2, zoom: number, aim: Vector2, dt: number)
+	local function draw(
+		state: PlayerState.State,
+		position: Vector2,
+		zoom: number,
+		aim: Vector2,
+		dt: number,
+		upload: boolean
+	)
 		local palette = PaletteRegistry[state.formId][state.team]
 		local crawling = state.formId == "Base" and state.movementScale < 1
 		local unit = state.scale * zoom
@@ -163,8 +170,8 @@ function Renderer.new(parent: Frame)
 			squash = 1
 		end
 		grounded = state.grounded
-		elapsed += math.min(dt, 0.1)
-		if elapsed < FRAME_TIME and not changed then
+		elapsed = math.min(elapsed + dt, 0.1)
+		if not upload or (elapsed < FRAME_TIME and not changed) then
 			return
 		end
 
@@ -204,7 +211,16 @@ function Renderer.new(parent: Frame)
 		editable:WritePixelsBuffer(Vector2.zero, IMAGE_SIZE, pixels)
 	end
 
-	return { draw = draw, usesEditableImage = editable ~= nil }
+	return {
+		draw = draw,
+		usesEditableImage = editable ~= nil,
+		setVisible = function(visible: boolean)
+			image.Visible = visible and editable ~= nil
+			if fallback then
+				fallback.Visible = visible
+			end
+		end,
+	}
 end
 
 return Renderer

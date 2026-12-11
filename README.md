@@ -1,6 +1,6 @@
 # Relic Arena
 
-Relic Arena is the working title for a 2D elemental arena shooter on Roblox. The local movement playtest pairs a shared 60 Hz movement and collision engine with a pixel-snapped camera and procedural Base Elemental and Relic of Embers sprites in a 1600 × 700 arena.
+Relic Arena is the working title for a 2D elemental arena shooter on Roblox. The multiplayer movement sandbox pairs a shared 60 Hz movement and collision engine with a pixel-snapped camera and procedural Base Elemental and Relic of Embers sprites in a 1600 × 700 arena.
 
 ## Layout
 
@@ -10,7 +10,7 @@ Relic Arena is the working title for a 2D elemental arena shooter on Roblox. The
 | `src/server` | `ServerScriptService.Server` |
 | `src/client` | `StarterPlayer.StarterPlayerScripts.Client` |
 
-The server entry point disables automatic Roblox character spawning. The playtest runs the shared simulation on the client and draws the arena and elemental in a `ScreenGui`.
+The server disables automatic Roblox character spawning and owns player movement and respawns. Clients use the shared simulation for prediction and draw the arena and elemental sprites in a `ScreenGui`.
 
 ## Build and verify
 
@@ -34,13 +34,17 @@ Save the [matching Roblox API definitions](https://raw.githubusercontent.com/Joh
 
 ## Local movement playtest
 
-Open `build/RelicArena.rbxlx` in Roblox Studio and choose **Play**. Move with **A/D**, aim with the mouse, and jump with **W/Space**. Press **S** to drop through one-way ledges or hold it to crawl as the Base Elemental. Use **B** to swap forms, **T** to swap teams, **R** to reset to spawn, and **F3** to show position, velocity, air jumps, the pit fall counter, and the player collision box. Form and team swaps reset the player to spawn. The pit returns the player to their team's spawn.
+Open `build/RelicArena.rbxlx` in Roblox Studio and choose **Play** for solo testing, or choose **Server & Clients** with two clients from the Test menu. Players initially spawn on opposite teams. Use **T** on one client to regroup at the same spawn and observe movement up close. [Studio testing modes](https://create.roblox.com/docs/studio/testing-modes#multi-client-simulation)
+
+Move with **A/D**, aim with the mouse, and jump with **W/Space**. Press **S** to drop through one-way ledges or hold it to crawl as the Base Elemental. Use **B** to swap forms, **T** to swap teams, and **R** to reset to spawn. The server handles those requests and returns players to their team's spawn after pit falls. **F3** shows the local hitbox, server tick, ping, FPS, input acknowledgements, prediction corrections, and peer count.
 
 For live editing, start `rojo serve` or `.\.tools\rojo\rojo.exe serve` from the repo root and connect using the Rojo Studio plugin. Install the plugin from the pinned CLI with `rojo plugin install` or `.\.tools\rojo\rojo.exe plugin install`. [Rojo installation](https://rojo.space/docs/v7/getting-started/installation/)
 
 ## Simulation contract
 
-- `StepPlayer` advances one 60 Hz tick and returns a fresh state. Prediction can replay the same function from an authoritative baseline. Keep the previous buttons, ground contact, ignored ledge ID, and remaining air jumps in the state used for replay.
+- The server advances `ArenaMovement` and `StepPlayer` at 60 Hz. Clients predict with the same code and replay unacknowledged inputs when a new baseline arrives. Snapshots preserve previous buttons, ground contact, ignored ledge ID, and remaining air jumps so replay can restore the whole movement state.
+- The client sends binary input batches at 30 Hz with up to eight recent commands. The server buffers a few ticks, skips old commands when the queue falls too far behind, and sends paged binary snapshots at 20 Hz. Input and snapshots use unreliable messages. Form, team, and reset requests use a reliable message. Each respawn starts a new generation so messages from the previous life can't carry into the next one.
+- Remote players interpolate against the synchronized server clock, 100 ms behind. A respawn snaps to its new position and remote rendering shares the available `EditableImage` updates among visible players.
 - Positions are in logical world pixels, with `+X` right and `+Y` down. Velocities are in pixels per second. Tuning keeps its 30 Hz source units and converts at the simulation boundary. The renderer will snap its own coordinates.
 - Solid sweeps assume a valid starting pose. Form transitions that enlarge a body will need to check clearance when combat is added.
 - The reference checkout uses the half-tick friction divisor `1 + (factor - 1) * 0.5` where the kickoff described an exponential divisor. Airblast uses normal gravity, while Explosion Recovery, Rocket Juggle, and Friendly Juggle use reduced gravity. The reference multiplies gravity by `1.25` on descent. Phase 1 follows these source behaviors.

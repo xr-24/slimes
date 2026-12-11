@@ -4,6 +4,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -12,14 +13,16 @@ end
 local AABB = require("@game/ReplicatedStorage/Shared/Math/AABB")
 local Arena = require("@game/ReplicatedStorage/Shared/Levels/SandboxArenaLevel")
 local Config = require("@game/ReplicatedStorage/Shared/Config/SimulationConfig")
+local Packets = require("@game/ReplicatedStorage/Shared/Net/PacketTypes")
 local Relics = require("@game/ReplicatedStorage/Shared/Config/RelicRegistry")
 local PlayerState = require("@game/ReplicatedStorage/Shared/Sim/PlayerState")
-local WorldCollision = require("@game/ReplicatedStorage/Shared/Sim/WorldCollision")
-local StepPlayer = require("@game/ReplicatedStorage/Shared/Sim/StepPlayer")
 local Camera2D = require("./Camera2D")
 local HudController = require("./HudController")
 local InputCollector = require("./InputCollector")
+local NetworkClient = require("./NetworkClient")
+local PredictionController = require("./PredictionController")
 local ProceduralElementalRenderer = require("./ProceduralElementalRenderer")
+local RemoteInterpolator = require("./RemoteInterpolator")
 local WorldRenderer = require("./WorldRenderer2D")
 
 StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Health, false)
@@ -27,12 +30,13 @@ StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
 StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, false)
 StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
 
+local localPlayer = Players.LocalPlayer
 local gui = Instance.new("ScreenGui")
 gui.Name = "RelicArena"
 gui.ResetOnSpawn = false
 gui.ScreenInsets = Enum.ScreenInsets.None
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
-gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+gui.Parent = localPlayer:WaitForChild("PlayerGui")
 
 local viewport = Instance.new("Frame")
 viewport.Name = "Viewport"
@@ -65,63 +69,133 @@ aimDot.BackgroundColor3 = Color3.fromRGB(226, 238, 229)
 aimDot.ZIndex = 7
 aimDot.Parent = world.scene
 
-local idle = table.freeze({ moveX = 0, jump = false, drop = false })
-local arenaSize = Vector2.new(Arena.width, Arena.height)
-local fixedDt = Config.FixedDt
-local crawlScale = 0.8 / Relics.Forms.Base.runPower
+type Renderer = typeof(ProceduralElementalRenderer.new(world.scene))
+type Remote = {
+	track: RemoteInterpolator.Track,
+	mount: Frame?,
+	renderer: Renderer?,
+}
+type Draw = { renderer: Renderer, state: PlayerState.State, position: Vector2, aim: Vector2 }
 
-local function spawn(team: WorldCollision.Team, form: Relics.FormId): PlayerState.State
-	local location = Arena.playerSpawns[team]
-	return StepPlayer(Arena, PlayerState.new(location.x, location.y, team, form), idle)
-end
-
-local player = spawn("Red", Relics.DefaultRelic)
-local previous = player
-local accumulator = 0
-local debugVisible = false
-local falls = 0
-
-local function respawn(team: WorldCollision.Team, form: Relics.FormId)
-	player = spawn(team, form)
-	previous = player
-	accumulator = 0
-end
-
-local sampleInput = InputCollector.connect(function(action)
-	if action == "Debug" then
-		debugVisible = not debugVisible
-	elseif action == "Team" then
-		respawn(if player.team == "Red" then "Blue" else "Red", player.formId)
-	elseif action == "Form" then
-		respawn(player.team, if player.formId == "Embers" then "Base" else "Embers")
-	else
-		respawn(player.team, player.formId)
+local prediction = PredictionController.new()
+local remotes: { [number]: Remote } = {}
+local falls, serverTick = 0, 0
+local network = NetworkClient.connect(function(frame)
+	serverTick = frame.tick
+	local seen: { [number]: boolean } = {}
+	for _, snapshot in frame.players do
+		local id = snapshot.userId
+		if id == localPlayer.UserId then
+			prediction.accept(snapshot)
+			falls = snapshot.falls
+		else
+			seen[id] = true
+			local remote = remotes[id]
+			if not remote then
+				local created: Remote = { track = {} }
+				remotes[id] = created
+				remote = created
+			end
+			RemoteInterpolator.push(remote.track, frame.time, snapshot)
+		end
+	end
+	for id, remote in remotes do
+		if not seen[id] then
+			if remote.mount then
+				remote.mount:Destroy()
+			end
+			remotes[id] = nil
+		end
 	end
 end)
 
+local debugVisible = false
+local sampleInput = InputCollector.connect(function(action)
+	if action == "Debug" then
+		debugVisible = not debugVisible
+	elseif prediction.epoch() ~= 0 then
+		network.sendAction(action, prediction.epoch())
+	end
+end)
+
+local arenaSize = Vector2.new(Arena.width, Arena.height)
+local fixedDt = Config.FixedDt
+local accumulator, inputTicks, drawTurn = 0, 0, 0
+local averageDt = fixedDt
+local view: Camera2D.View? = nil
+
+local function visible(position: Vector2, camera: Camera2D.View): boolean
+	local screen = position * camera.zoom + camera.offset
+	local size = viewport.AbsoluteSize
+	local padding = 36 * camera.zoom
+	return screen.X >= -padding and screen.Y >= -padding and screen.X <= size.X + padding and screen.Y <= size.Y + padding
+end
+
+local function mountRemote(id: number, remote: Remote): Renderer
+	local renderer = remote.renderer
+	if renderer then
+		return renderer
+	end
+	local mount = Instance.new("Frame")
+	mount.Name = "Remote_" .. tostring(id)
+	mount.BackgroundTransparency = 1
+	mount.Size = UDim2.fromOffset(0, 0)
+	mount.Parent = world.scene
+	renderer = ProceduralElementalRenderer.new(mount)
+	remote.mount = mount
+	remote.renderer = renderer
+	return renderer
+end
+
 RunService.PreRender:Connect(function(dt)
-	accumulator += math.min(dt, fixedDt * 6)
+	local current = prediction.state()
+	if not current then
+		return
+	end
+
+	local mouse = UserInputService:GetMouseLocation() - viewport.AbsolutePosition
+	local inputView = view or Camera2D.follow(viewport.AbsoluteSize, Vector2.new(current.x, current.y), arenaSize)
+	local inputAim = Camera2D.screenToWorld(inputView, mouse)
+
+	accumulator += math.min(dt, fixedDt * 8)
 	while accumulator >= fixedDt do
 		accumulator -= fixedDt
-		local input = sampleInput()
-		previous = player
-		player.movementScale = if player.formId == "Base" and input.drop then crawlScale else 1
-		player = StepPlayer(Arena, player, input)
-		if AABB.overlaps(PlayerState.bounds(player), Arena.killbox) then
-			falls += 1
-			respawn(player.team, player.formId)
+		prediction.step(sampleInput(), inputAim)
+		inputTicks += 1
+	end
+	if inputTicks >= Packets.SendInputEveryTicks then
+		inputTicks %= Packets.SendInputEveryTicks
+		network.sendInputs(prediction.batch())
+	end
+
+	local player = prediction.state() or current
+	local position = prediction.drawPosition(accumulator / fixedDt, dt)
+	local camera = Camera2D.follow(viewport.AbsoluteSize, position, arenaSize)
+	view = camera
+	world.draw(camera)
+
+	local zoom = camera.zoom
+	local aim = Camera2D.screenToWorld(camera, mouse) - position
+	local drawings: { Draw } = { { renderer = body, state = player, position = position, aim = aim } }
+	local renderTime = Workspace:GetServerTimeNow() - Packets.InterpolationDelay
+	local remoteCount = 0
+	for id, remote in remotes do
+		remoteCount += 1
+		local sample, remotePosition, remoteAim = RemoteInterpolator.sample(remote.track, renderTime)
+		if visible(remotePosition, camera) then
+			local renderer = mountRemote(id, remote)
+			renderer.setVisible(true)
+			table.insert(drawings, { renderer = renderer, state = sample.state, position = remotePosition, aim = remoteAim - remotePosition })
+		elseif remote.renderer then
+			remote.renderer.setVisible(false)
 		end
 	end
 
-	local alpha = accumulator / fixedDt
-	local old = Vector2.new(previous.x, previous.y)
-	local position = old:Lerp(Vector2.new(player.x, player.y), alpha)
-	local view = Camera2D.follow(viewport.AbsoluteSize, position, arenaSize)
-	local aimWorld = Camera2D.screenToWorld(view, UserInputService:GetMouseLocation() - viewport.AbsolutePosition)
-	local aim = aimWorld - position
-	local zoom = view.zoom
-	world.draw(view)
-	body.draw(player, position * zoom, zoom, aim, dt)
+	-- Each display frame can present one EditableImage update. Every actor still moves each frame.
+	drawTurn = drawTurn % #drawings + 1
+	for i, draw in drawings do
+		draw.renderer.draw(draw.state, draw.position * zoom, zoom, draw.aim, dt, i == drawTurn)
+	end
 
 	local aimPosition = (position + (if aim.Magnitude > 0 then aim.Unit else Vector2.xAxis) * 14) * zoom
 	aimDot.Position = UDim2.fromOffset(math.round(aimPosition.X), math.round(aimPosition.Y))
@@ -133,10 +207,17 @@ RunService.PreRender:Connect(function(dt)
 		hitbox.Position = UDim2.fromOffset(math.round(bounds.left * zoom), math.round(bounds.top * zoom))
 		hitbox.Size = UDim2.fromOffset(math.round((bounds.right - bounds.left) * zoom), math.round((bounds.bottom - bounds.top) * zoom))
 	end
-	hud.draw(player, debugVisible, falls)
+	averageDt += (dt - averageDt) * 0.08
+	local corrections, ack, seq = prediction.diagnostics()
+	hud.draw(player, {
+		visible = debugVisible,
+		falls = falls,
+		fps = 1 / averageDt,
+		ping = if debugVisible then localPlayer:GetNetworkPing() * 1000 else 0,
+		serverTick = serverTick,
+		ack = ack,
+		pending = seq - ack,
+		corrections = corrections,
+		remotes = remoteCount,
+	})
 end)
-
-if RunService:IsStudio() then
-	local mode = if body.usesEditableImage then "EditableImage" else "fallback silhouette"
-	print("Relic Arena movement playtest ready (" .. mode .. ")")
-end

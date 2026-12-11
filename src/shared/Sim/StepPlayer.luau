@@ -13,8 +13,14 @@ export type Input = {
 }
 
 -- Advance exactly one fixed tick. All input edge and contact history stays in the state for replay.
-local function stepPlayer(world: WorldCollision.World, player: PlayerState.State, input: Input): PlayerState.State
+local function stepPlayer(
+	world: WorldCollision.World,
+	player: PlayerState.State,
+	input: Input,
+	movementScale: number?
+): PlayerState.State
 	local nextPlayer = table.clone(player)
+	nextPlayer.movementScale = movementScale or player.movementScale
 	local form = RelicRegistry.Forms[player.formId]
 	local startedGrounded = player.grounded
 	local dropPlatform = player.groundedOneWay
@@ -37,7 +43,7 @@ local function stepPlayer(world: WorldCollision.World, player: PlayerState.State
 	nextPlayer.vx = MovementModel.advanceHorizontal(
 		player.vx,
 		form.runPower,
-		player.movementScale,
+		nextPlayer.movementScale,
 		math.sign(input.moveX),
 		player.movementState
 	)

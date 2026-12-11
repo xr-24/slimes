@@ -6,6 +6,18 @@ local PlayerState = require("@game/ReplicatedStorage/Shared/Sim/PlayerState")
 
 local HudController = {}
 
+export type Diagnostics = {
+	visible: boolean,
+	falls: number,
+	serverTick: number,
+	ack: number,
+	pending: number,
+	ping: number,
+	fps: number,
+	corrections: number,
+	remotes: number,
+}
+
 local function panel(parent: Frame, name: string): Frame
 	local view = Instance.new("Frame")
 	view.Name = name
@@ -46,7 +58,9 @@ function HudController.new(parent: Frame)
 	title.Text = "RELIC ARENA"
 	title.TextColor3 = Color3.fromRGB(142, 177, 193)
 	local form = text(status, "Form", 19, 12, 27)
+	form.Text = "Connecting..."
 	local contact = text(status, "Contact", 13, 12, 50)
+	contact.Text = "WAITING FOR SERVER"
 
 	local controls = panel(parent, "Controls")
 	controls.AnchorPoint = Vector2.new(0.5, 1)
@@ -64,11 +78,14 @@ function HudController.new(parent: Frame)
 
 	local debugPanel = panel(parent, "MovementDebug")
 	debugPanel.Position = UDim2.fromOffset(20, 151)
-	debugPanel.Size = UDim2.fromOffset(316, 45)
+	debugPanel.Size = UDim2.fromOffset(365, 88)
+	debugPanel.Visible = false
 	local position = text(debugPanel, "Position", 14, 12, 2)
 	local velocity = text(debugPanel, "Velocity", 14, 12, 22)
+	local timing = text(debugPanel, "Timing", 14, 12, 42)
+	local reconcile = text(debugPanel, "Reconciliation", 14, 12, 62)
 
-	local function draw(state: PlayerState.State, debugVisible: boolean, falls: number)
+	local function draw(state: PlayerState.State, info: Diagnostics)
 		form.Text = Relics.Forms[state.formId].displayName
 		form.TextColor3 = Color3.fromHex(string.format("%06X", Palette.Embers[state.team].light))
 		local movement = if state.groundedOneWay then "LEDGE" elseif state.grounded then "GROUND" else "AIR"
@@ -77,10 +94,12 @@ function HudController.new(parent: Frame)
 		end
 		contact.Text = string.format("%s   /   %s", string.upper(state.team), movement)
 
-		debugPanel.Visible = debugVisible
-		if debugVisible then
+		debugPanel.Visible = info.visible
+		if info.visible then
 			position.Text = string.format("POS %5.0f %5.0f   AIR JUMPS %d", state.x, state.y, state.airJumpsRemaining)
-			velocity.Text = string.format("VEL %5.0f %5.0f   PIT FALLS  %d", state.vx, state.vy, falls)
+			velocity.Text = string.format("VEL %5.0f %5.0f   PIT FALLS  %d", state.vx, state.vy, info.falls)
+			timing.Text = string.format("TICK %d  PING %.0fms  FPS %.0f", info.serverTick, info.ping, info.fps)
+			reconcile.Text = string.format("ACK %d +%d  CORR %d  PEERS %d", info.ack, info.pending, info.corrections, info.remotes)
 		end
 	end
 
