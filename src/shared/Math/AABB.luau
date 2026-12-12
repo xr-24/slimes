@@ -26,4 +26,8 @@ function AABB.overlaps(a: Bounds, b: Bounds): boolean
 	return a.left < b.right and a.right > b.left and a.top < b.bottom and a.bottom > b.top
 end
 
+function AABB.contains(bounds: Bounds, x: number, y: number): boolean
+	return x >= bounds.left and x < bounds.right and y >= bounds.top and y < bounds.bottom
+end
+
 return AABB

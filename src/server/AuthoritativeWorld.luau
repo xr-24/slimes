@@ -1,176 +1,184 @@
 --!strict
 
+local AABB = require("@game/ReplicatedStorage/Shared/Math/AABB")
+local Arena = require("@game/ReplicatedStorage/Shared/Levels/SandboxArenaLevel")
 local ArenaMovement = require("@game/ReplicatedStorage/Shared/Sim/ArenaMovement")
 local Packets = require("@game/ReplicatedStorage/Shared/Net/PacketTypes")
 local Collision = require("@game/ReplicatedStorage/Shared/Sim/WorldCollision")
-local PlayerState = require("@game/ReplicatedStorage/Shared/Sim/PlayerState")
+local CombatState = require("@game/ReplicatedStorage/Shared/Sim/CombatState")
+local Types = require("@game/ReplicatedStorage/Shared/Sim/CombatTypes")
 local Relics = require("@game/ReplicatedStorage/Shared/Config/RelicRegistry")
-local StepPlayer = require("@game/ReplicatedStorage/Shared/Sim/StepPlayer")
+local Controls = require("@game/ReplicatedStorage/Shared/Sim/ControlInput")
+local CombatResolver = require("./CombatResolver")
+local DummyController = require("./TestDummyController")
 
-type Entity = {
-	userId: number,
-	state: PlayerState.State,
-	epoch: number,
+type Session = {
 	ack: number,
-	falls: number,
-	aimX: number,
-	aimY: number,
 	queue: { [number]: Packets.Input },
 	readyTick: number?,
 	lastInputTick: number,
-	held: StepPlayer.Input,
+	held: Controls.Input,
 	lastActionTick: number,
 }
 
 local AuthoritativeWorld = {}
 
-local function resetEntity(entity: Entity, team: Collision.Team, form: Relics.FormId)
-	entity.state = ArenaMovement.spawn(team, form)
-	entity.epoch += 1
-	entity.aimX = entity.state.x + (if team == "Red" then 1 else -1)
-	entity.aimY = entity.state.y
-	table.clear(entity.queue)
-	entity.readyTick = nil
-	entity.held = ArenaMovement.Idle
+local function reset(actor: Types.Actor, team: Collision.Team, session: Session?)
+	actor.epoch += 1
+	if session then
+		actor.state = ArenaMovement.spawn(team, actor.equipped)
+		actor.combat = CombatState.new(actor.equipped)
+		actor.aimX = actor.state.x + (if team == "Red" then 1 else -1)
+		actor.aimY = actor.state.y + 9
+		table.clear(session.queue)
+		session.readyTick = nil
+		session.held = ArenaMovement.Idle
+	else
+		DummyController.reset(actor)
+	end
 end
 
-local function consumeInput(entity: Entity, tick: number): StepPlayer.Input
-	local readyTick = entity.readyTick
+local function consumeInput(actor: Types.Actor, session: Session, tick: number): Controls.Input
+	local readyTick = session.readyTick
 	if not readyTick or tick < readyTick then
 		return ArenaMovement.Idle
 	end
-
-	local seq = entity.ack + 1
-	if not entity.queue[seq] then
-		-- Redundant batches normally fill gaps. If an older command is still absent, skip to
-		-- the first available one instead of applying a delayed jump or holding movement indefinitely.
+	local seq = session.ack + 1
+	if not session.queue[seq] then
 		seq = math.huge
-		for queuedSeq in entity.queue do
+		for queuedSeq in session.queue do
 			seq = math.min(seq, queuedSeq)
 		end
 	end
-	local input = entity.queue[seq]
+	local input = session.queue[seq]
 	if input then
-		entity.queue[input.seq] = nil
-		entity.ack = input.seq
-		entity.lastInputTick = tick
-		entity.aimX = input.aimX
-		entity.aimY = input.aimY
-		entity.held = input.controls
-	elseif tick - entity.lastInputTick > Packets.InputHoldTicks and entity.held.moveX ~= 0 then
-		entity.held = { moveX = 0, jump = entity.held.jump, drop = entity.held.drop }
+		session.queue[input.seq] = nil
+		session.ack = input.seq
+		session.lastInputTick = tick
+		actor.aimX = input.aimX
+		actor.aimY = input.aimY
+		session.held = input.controls
+	elseif tick - session.lastInputTick > Packets.InputHoldTicks then
+		local held = session.held
+		return { moveX = 0, jump = held.jump, drop = held.drop, primary = false, alt = false, slot = held.slot }
 	end
-	return entity.held
+	return session.held
 end
 
 function AuthoritativeWorld.new()
-	local entities: { [number]: Entity } = {}
+	local actors: { [number]: Types.Actor } = {}
+	local sessions: { [number]: Session } = {}
+	local inputs: { [number]: Controls.Input } = {}
 	local tick = 0
+	DummyController.addTo(actors)
+	local combat = CombatResolver.new(actors)
 
 	local function addPlayer(userId: number)
-		if entities[userId] then
+		if sessions[userId] then
 			return
 		end
-
 		local balance = 0
-		for _, entity in entities do
-			balance += if entity.state.team == "Red" then 1 else -1
+		for id in sessions do
+			balance += if actors[id].state.team == "Red" then 1 else -1
 		end
 		local team: Collision.Team = if balance > 0 then "Blue" else "Red"
-		local state = ArenaMovement.spawn(team, Relics.DefaultRelic)
-		entities[userId] = {
-			userId = userId,
-			state = state,
-			ack = 0,
-			epoch = 1,
-			falls = 0,
-			aimX = state.x + (if team == "Red" then 1 else -1),
-			aimY = state.y,
-			queue = {},
-			readyTick = nil,
-			lastInputTick = 0,
-			held = ArenaMovement.Idle,
-			lastActionTick = -math.huge,
+		local equipped = Relics.DefaultRelic
+		local state = ArenaMovement.spawn(team, equipped)
+		actors[userId] = {
+			userId = userId, kind = "Player", state = state, equipped = equipped,
+			combat = CombatState.new(equipped), epoch = 1, falls = 0,
+			aimX = state.x + (if team == "Red" then 1 else -1), aimY = state.y + 9,
+		}
+		sessions[userId] = {
+			ack = 0, queue = {}, readyTick = nil, lastInputTick = 0,
+			held = ArenaMovement.Idle, lastActionTick = -math.huge,
 		}
 	end
 
 	local function removePlayer(userId: number)
-		entities[userId] = nil
+		actors[userId], sessions[userId] = nil, nil
 	end
 
 	local function receive(userId: number, batch: Packets.InputBatch)
-		local entity = entities[userId]
-		if not entity or batch.epoch ~= entity.epoch then
+		local session, actor = sessions[userId], actors[userId]
+		if not session or not actor or batch.epoch ~= actor.epoch then
 			return
 		end
-		local newest = entity.ack
+		local newest = session.ack
 		for _, input in batch.inputs do
-			if input.seq > entity.ack and input.seq <= entity.ack + Packets.HistorySize and not entity.queue[input.seq] then
-				entity.queue[input.seq] = input
-				entity.readyTick = entity.readyTick or (tick + Packets.InputBufferTicks)
+			if input.seq > session.ack and input.seq <= session.ack + Packets.HistorySize and not session.queue[input.seq] then
+				session.queue[input.seq] = input
+				session.readyTick = session.readyTick or (tick + Packets.InputBufferTicks)
 				newest = math.max(newest, input.seq)
 			end
 		end
 
-		-- A stalled server and a running client can build a lead that never drains at 60 Hz.
-		-- Acknowledge discarded commands so prediction drops them from its next replay.
+		-- Acknowledge discarded commands so prediction drops them from replay after a stall.
 		local discardThrough = newest - Packets.MaxQueuedInputTicks
-		if discardThrough > entity.ack then
-			for seq in entity.queue do
+		if discardThrough > session.ack then
+			for seq in session.queue do
 				if seq <= discardThrough then
-					entity.queue[seq] = nil
+					session.queue[seq] = nil
 				end
 			end
-			entity.ack = discardThrough
+			session.ack = discardThrough
 		end
 	end
 
 	local function action(userId: number, request: string, epoch: number)
-		local entity = entities[userId]
-		if not entity or epoch ~= entity.epoch or tick - entity.lastActionTick < 12 then
+		local session, actor = sessions[userId], actors[userId]
+		if not session or not actor or epoch ~= actor.epoch or tick - session.lastActionTick < 12 then
 			return
 		end
-
-		local team, form = entity.state.team, entity.state.formId
+		local state = actor.state
+		if state.devolved or not AABB.contains(Arena.spawnRooms[state.team], state.x, state.y) then
+			return
+		end
+		local team = state.team
 		if request == "Team" then
 			team = if team == "Red" then "Blue" else "Red"
-		elseif request == "Form" then
-			form = if form == "Embers" then "Base" else "Embers"
-		elseif request ~= "Reset" then
+		elseif request == "SelectEmbers" then
+			actor.equipped = "Embers"
+		else
 			return
 		end
-		entity.lastActionTick = tick
-		resetEntity(entity, team, form)
+		session.lastActionTick = tick
+		reset(actor, team, session)
 	end
 
 	local function step(): number
 		tick += 1
-		for _, entity in entities do
-			local state, fell = ArenaMovement.step(entity.state, consumeInput(entity, tick))
+		table.clear(inputs)
+		for id, actor in actors do
+			local session = sessions[id]
+			local input = if session then consumeInput(actor, session, tick) else ArenaMovement.Idle
+			local state, fell = ArenaMovement.step(actor.state, input)
 			if fell then
-				entity.falls += 1
-				resetEntity(entity, state.team, state.formId)
+				actor.falls += 1
+				reset(actor, state.team, session)
 			else
-				entity.state = state
+				actor.state = state
+				if session then
+					inputs[id] = input
+				end
 			end
 		end
+		combat.step(tick, inputs)
 		return tick
 	end
 
 	local function snapshot(time: number): Packets.Snapshot
 		local players: { Packets.PlayerSnapshot } = {}
-		for _, entity in entities do
+		for id, actor in actors do
+			local session = sessions[id]
 			table.insert(players, {
-				userId = entity.userId,
-				state = entity.state,
-				epoch = entity.epoch,
-				ack = entity.ack,
-				falls = entity.falls,
-				aimX = entity.aimX,
-				aimY = entity.aimY,
+				userId = id, kind = actor.kind, state = actor.state, combat = actor.combat,
+				epoch = actor.epoch, ack = if session then session.ack else 0, falls = actor.falls,
+				aimX = actor.aimX, aimY = actor.aimY,
 			})
 		end
-		return { tick = tick, time = time, players = players }
+		local projectiles, effects = combat.snapshot()
+		return { tick = tick, time = time, players = players, projectiles = projectiles, effects = effects }
 	end
 
 	return { addPlayer = addPlayer, removePlayer = removePlayer, receive = receive, action = action, step = step, snapshot = snapshot }

@@ -16,7 +16,11 @@ local Config = require("@game/ReplicatedStorage/Shared/Config/SimulationConfig")
 local Packets = require("@game/ReplicatedStorage/Shared/Net/PacketTypes")
 local Relics = require("@game/ReplicatedStorage/Shared/Config/RelicRegistry")
 local PlayerState = require("@game/ReplicatedStorage/Shared/Sim/PlayerState")
+local ArenaMovement = require("@game/ReplicatedStorage/Shared/Sim/ArenaMovement")
+local CombatTypes = require("@game/ReplicatedStorage/Shared/Sim/CombatTypes")
+local CombatState = require("@game/ReplicatedStorage/Shared/Sim/CombatState")
 local Camera2D = require("./Camera2D")
+local CombatRenderer = require("./CombatRenderer")
 local HudController = require("./HudController")
 local InputCollector = require("./InputCollector")
 local NetworkClient = require("./NetworkClient")
@@ -48,6 +52,7 @@ viewport.Parent = gui
 
 local world = WorldRenderer.new(viewport)
 local body = ProceduralElementalRenderer.new(world.scene)
+local visuals = CombatRenderer.new(world.scene)
 local hud = HudController.new(viewport)
 
 local hitbox = Instance.new("Frame")
@@ -75,17 +80,23 @@ type Remote = {
 	mount: Frame?,
 	renderer: Renderer?,
 }
-type Draw = { renderer: Renderer, state: PlayerState.State, position: Vector2, aim: Vector2 }
+type Draw = { renderer: Renderer, state: PlayerState.State, combat: CombatState.State, position: Vector2, aim: Vector2 }
 
 local prediction = PredictionController.new()
 local remotes: { [number]: Remote } = {}
 local falls, serverTick = 0, 0
+local setSlot: ((number) -> ())? = nil
 local network = NetworkClient.connect(function(frame)
 	serverTick = frame.tick
+	visuals.push(frame)
 	local seen: { [number]: boolean } = {}
 	for _, snapshot in frame.players do
 		local id = snapshot.userId
 		if id == localPlayer.UserId then
+			local applySlot = setSlot
+			if applySlot and prediction.epoch() ~= snapshot.epoch then
+				applySlot(snapshot.combat.slot)
+			end
 			prediction.accept(snapshot)
 			falls = snapshot.falls
 		else
@@ -110,13 +121,34 @@ local network = NetworkClient.connect(function(frame)
 end)
 
 local debugVisible = false
-local sampleInput = InputCollector.connect(function(action)
+local function canSelect(state: PlayerState.State): boolean
+	return not state.devolved and AABB.contains(Arena.spawnRooms[state.team], state.x, state.y)
+end
+
+local function selectEmbers()
+	local player = prediction.state()
+	if player and canSelect(player) then
+		hud.closeSelector()
+		network.sendAction("SelectEmbers", prediction.epoch())
+	end
+end
+
+local sampleInput, resetSlot = InputCollector.connect(function(action)
+	local player = prediction.state()
 	if action == "Debug" then
 		debugVisible = not debugVisible
-	elseif prediction.epoch() ~= 0 then
-		network.sendAction(action, prediction.epoch())
+	elseif player and canSelect(player) then
+		if action == "Team" then
+			network.sendAction("Team", prediction.epoch())
+		elseif action == "Form" then
+			hud.toggleSelector()
+		elseif action == "Confirm" and hud.isSelecting() then
+			selectEmbers()
+		end
 	end
 end)
+setSlot = resetSlot
+hud.connectSelect(selectEmbers)
 
 local arenaSize = Vector2.new(Arena.width, Arena.height)
 local fixedDt = Config.FixedDt
@@ -131,7 +163,7 @@ local function visible(position: Vector2, camera: Camera2D.View): boolean
 	return screen.X >= -padding and screen.Y >= -padding and screen.X <= size.X + padding and screen.Y <= size.Y + padding
 end
 
-local function mountRemote(id: number, remote: Remote): Renderer
+local function mountRemote(id: number, kind: CombatTypes.Kind, remote: Remote): Renderer
 	local renderer = remote.renderer
 	if renderer then
 		return renderer
@@ -141,7 +173,9 @@ local function mountRemote(id: number, remote: Remote): Renderer
 	mount.BackgroundTransparency = 1
 	mount.Size = UDim2.fromOffset(0, 0)
 	mount.Parent = world.scene
-	renderer = ProceduralElementalRenderer.new(mount)
+	local name = if kind == "Target" then CombatTypes.Names.Target elseif kind == "Turret" then CombatTypes.Names.Turret
+		elseif kind == "BurningAlly" then CombatTypes.Names.BurningAlly else nil
+	renderer = ProceduralElementalRenderer.new(mount, name)
 	remote.mount = mount
 	remote.renderer = renderer
 	return renderer
@@ -160,7 +194,8 @@ RunService.PreRender:Connect(function(dt)
 	accumulator += math.min(dt, fixedDt * 8)
 	while accumulator >= fixedDt do
 		accumulator -= fixedDt
-		prediction.step(sampleInput(), inputAim)
+		local input = sampleInput()
+		prediction.step(if hud.isSelecting() then ArenaMovement.Idle else input, inputAim)
 		inputTicks += 1
 	end
 	if inputTicks >= Packets.SendInputEveryTicks then
@@ -169,6 +204,10 @@ RunService.PreRender:Connect(function(dt)
 	end
 
 	local player = prediction.state() or current
+	local combat = prediction.combat()
+	if not combat then
+		return
+	end
 	local position = prediction.drawPosition(accumulator / fixedDt, dt)
 	local camera = Camera2D.follow(viewport.AbsoluteSize, position, arenaSize)
 	view = camera
@@ -176,16 +215,20 @@ RunService.PreRender:Connect(function(dt)
 
 	local zoom = camera.zoom
 	local aim = Camera2D.screenToWorld(camera, mouse) - position
-	local drawings: { Draw } = { { renderer = body, state = player, position = position, aim = aim } }
-	local renderTime = Workspace:GetServerTimeNow() - Packets.InterpolationDelay
+	local drawings: { Draw } = { { renderer = body, state = player, combat = combat, position = position, aim = aim } }
+	local now = Workspace:GetServerTimeNow()
+	local renderTime = now - Packets.InterpolationDelay
 	local remoteCount = 0
 	for id, remote in remotes do
-		remoteCount += 1
 		local sample, remotePosition, remoteAim = RemoteInterpolator.sample(remote.track, renderTime)
+		remoteCount += if sample.kind == "Player" then 1 else 0
 		if visible(remotePosition, camera) then
-			local renderer = mountRemote(id, remote)
+			local renderer = mountRemote(id, sample.kind, remote)
 			renderer.setVisible(true)
-			table.insert(drawings, { renderer = renderer, state = sample.state, position = remotePosition, aim = remoteAim - remotePosition })
+			table.insert(drawings, {
+				renderer = renderer, state = sample.state, combat = sample.combat,
+				position = remotePosition, aim = remoteAim - remotePosition,
+			})
 		elseif remote.renderer then
 			remote.renderer.setVisible(false)
 		end
@@ -194,8 +237,9 @@ RunService.PreRender:Connect(function(dt)
 	-- Each display frame can present one EditableImage update. Every actor still moves each frame.
 	drawTurn = drawTurn % #drawings + 1
 	for i, draw in drawings do
-		draw.renderer.draw(draw.state, draw.position * zoom, zoom, draw.aim, dt, i == drawTurn)
+		draw.renderer.draw(draw.state, draw.combat, draw.position * zoom, zoom, draw.aim, dt, i == drawTurn)
 	end
+	visuals.draw(zoom, now, dt, camera.offset, viewport.AbsoluteSize)
 
 	local aimPosition = (position + (if aim.Magnitude > 0 then aim.Unit else Vector2.xAxis) * 14) * zoom
 	aimDot.Position = UDim2.fromOffset(math.round(aimPosition.X), math.round(aimPosition.Y))
@@ -209,7 +253,7 @@ RunService.PreRender:Connect(function(dt)
 	end
 	averageDt += (dt - averageDt) * 0.08
 	local corrections, ack, seq = prediction.diagnostics()
-	hud.draw(player, {
+	hud.draw(player, combat, {
 		visible = debugVisible,
 		falls = falls,
 		fps = 1 / averageDt,
@@ -219,5 +263,5 @@ RunService.PreRender:Connect(function(dt)
 		pending = seq - ack,
 		corrections = corrections,
 		remotes = remoteCount,
-	})
+	}, canSelect(player))
 end)

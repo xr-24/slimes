@@ -9,7 +9,7 @@ type Assembly = {
 	time: number,
 	pageCount: number,
 	received: number,
-	pages: { [number]: { Packets.PlayerSnapshot } },
+	pages: { [number]: Packets.SnapshotPage },
 }
 
 local NetworkClient = {}
@@ -24,14 +24,14 @@ function NetworkClient.connect(onSnapshot: (Packets.Snapshot) -> ())
 	local published = 0
 	local inFlight: { [number]: Assembly } = {}
 
-	local function deliver(tick: number, time: number, players: { Packets.PlayerSnapshot })
-		published = tick
+	local function deliver(frame: Packets.Snapshot)
+		published = frame.tick
 		for pendingTick in inFlight do
-			if pendingTick <= tick then
+			if pendingTick <= published then
 				inFlight[pendingTick] = nil
 			end
 		end
-		onSnapshot({ tick = tick, time = time, players = players })
+		onSnapshot(frame)
 	end
 
 	snapshots.OnClientEvent:Connect(function(payload: unknown)
@@ -41,7 +41,7 @@ function NetworkClient.connect(onSnapshot: (Packets.Snapshot) -> ())
 		end
 
 		if page.pageCount == 1 then
-			deliver(page.tick, page.time, page.players)
+			deliver(page)
 			return
 		end
 
@@ -60,16 +60,25 @@ function NetworkClient.connect(onSnapshot: (Packets.Snapshot) -> ())
 		if assembly.pages[page.page] or assembly.pageCount ~= page.pageCount or assembly.time ~= page.time then
 			return
 		end
-		assembly.pages[page.page] = page.players
+		assembly.pages[page.page] = page
 		assembly.received += 1
 		if assembly.received == assembly.pageCount then
-			local players: { Packets.PlayerSnapshot } = {}
+			local frame: Packets.Snapshot = {
+				tick = page.tick, time = assembly.time, players = {}, projectiles = {}, effects = {},
+			}
 			for index = 1, assembly.pageCount do
-				for _, player in assembly.pages[index] do
-					table.insert(players, player)
+				local part = assembly.pages[index]
+				for _, player in part.players do
+					table.insert(frame.players, player)
+				end
+				for _, projectile in part.projectiles do
+					table.insert(frame.projectiles, projectile)
+				end
+				for _, effect in part.effects do
+					table.insert(frame.effects, effect)
 				end
 			end
-			deliver(page.tick, assembly.time, players)
+			deliver(frame)
 		end
 	end)
 

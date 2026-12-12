@@ -38,6 +38,7 @@ try {
     Invoke-Checked $analyzer @($sources.FullName)
     Invoke-Checked $luau @('tests/Phase1.luau')
     Invoke-Checked $luau @('tests/Phase3.luau')
+    Invoke-Checked $luau @('tests/Phase4.luau')
     Invoke-Checked $rojo @('sourcemap', '--output', 'sourcemap.json')
     Invoke-Checked $languageServer @(
         'analyze', '--flag:LuauSolverV2=true', '--platform', 'roblox',

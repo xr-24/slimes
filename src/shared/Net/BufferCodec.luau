@@ -2,20 +2,39 @@
 
 local Arena = require("../Levels/SandboxArenaLevel")
 local Movement = require("../Sim/MovementModel")
+local Combat = require("../Sim/CombatTypes")
+local Collision = require("../Sim/WorldCollision")
 local Packets = require("./PacketTypes")
 
 local INPUT_HEADER = 8
 local INPUT_BYTES = 5
 local SNAPSHOT_HEADER = 16
-local PLAYER_BYTES = 77
-local MAX_PLAYERS_PER_PAGE = 11
-local MAX_PACKET_BYTES = SNAPSHOT_HEADER + PLAYER_BYTES * MAX_PLAYERS_PER_PAGE
+local PLAYER_BYTES = 94
+local PROJECTILE_BYTES = 14
+local EFFECT_BYTES = 18
+local MAX_PACKET_BYTES = 872
+local PLAYER = 1
+local PROJECTILE = 2
+local EFFECT = 3
+local rowBytes = { PLAYER_BYTES, PROJECTILE_BYTES, EFFECT_BYTES }
 
 local movementStates: { Movement.State } = { "None", "ExplosionRecovery", "RocketJuggle", "Airblast", "FriendlyJuggle" }
 local movementCodes: { [Movement.State]: number } = {}
 for code, state in movementStates do
 	movementCodes[state] = code
 end
+
+local actorKinds: { Combat.Kind } = { "Player", "Target", "Turret", "BurningAlly" }
+local projectileKinds: { Combat.ProjectileKind } = { "Flame", "Lance", "Orb", "Mote" }
+local effectKinds: { Combat.EffectKind } = { "Damage", "Burst", "Devolve", "Reform", "Extinguish", "Reflect", "Mote" }
+local function codes<Key>(values: { Key }): { [Key]: number }
+	local result: { [Key]: number } = {}
+	for index, value in values do
+		result[value] = index
+	end
+	return result
+end
+local actorCode, projectileCode, effectCode = codes(actorKinds), codes(projectileKinds), codes(effectKinds)
 
 local platformIds: { [number]: string } = {}
 local platformCodes: { [string]: number } = {}
@@ -36,6 +55,7 @@ function BufferCodec.encodeInputs(epoch: number, inputs: { Packets.Input }): buf
 		local offset = INPUT_HEADER + (index - 1) * INPUT_BYTES
 		local controls = input.controls
 		local buttons = controls.moveX + 1 + (if controls.jump then 4 else 0) + (if controls.drop then 8 else 0)
+			+ (if controls.primary then 16 else 0) + (if controls.alt then 32 else 0) + (if controls.slot == 2 then 64 else 0)
 		buffer.writeu8(bytes, offset, buttons)
 		buffer.writei16(bytes, offset + 1, math.round(math.clamp(input.aimX, -32768, 32767)))
 		buffer.writei16(bytes, offset + 3, math.round(math.clamp(input.aimY, -32768, 32767)))
@@ -63,7 +83,7 @@ function BufferCodec.decodeInputs(payload: unknown): Packets.InputBatch?
 		local offset = INPUT_HEADER + (index - 1) * INPUT_BYTES
 		local buttons = buffer.readu8(payload, offset)
 		local direction = bit32.band(buttons, 3)
-		if buttons > 15 or direction == 3 then
+		if buttons > 127 or direction == 3 then
 			return nil
 		end
 		inputs[index] = {
@@ -72,6 +92,9 @@ function BufferCodec.decodeInputs(payload: unknown): Packets.InputBatch?
 				moveX = direction - 1,
 				jump = bit32.btest(buttons, 4),
 				drop = bit32.btest(buttons, 8),
+				primary = bit32.btest(buttons, 16),
+				alt = bit32.btest(buttons, 32),
+				slot = if bit32.btest(buttons, 64) then 2 else 1,
 			},
 			aimX = buffer.readi16(payload, offset + 1),
 			aimY = buffer.readi16(payload, offset + 3),
@@ -82,8 +105,10 @@ end
 
 local function writePlayer(bytes: buffer, offset: number, player: Packets.PlayerSnapshot)
 	local state = player.state
+	local combat = player.combat
 	local flags = (if state.grounded then 1 else 0) + (if state.jumpHeld then 2 else 0) + (if state.dropHeld then 4 else 0)
 		+ (if state.team == "Blue" then 8 else 0) + (if state.formId == "Base" then 16 else 0)
+		+ (if state.devolved then 32 else 0) + (if state.split then 64 else 0)
 	buffer.writef64(bytes, offset, player.userId)
 	buffer.writeu32(bytes, offset + 8, player.ack)
 	buffer.writeu32(bytes, offset + 12, player.epoch)
@@ -101,12 +126,26 @@ local function writePlayer(bytes: buffer, offset: number, player: Packets.Player
 	buffer.writeu8(bytes, offset + 74, state.airJumpsRemaining)
 	buffer.writeu8(bytes, offset + 75, if state.groundedOneWay then platformCodes[state.groundedOneWay] else 0)
 	buffer.writeu8(bytes, offset + 76, if state.ignoredOneWay then platformCodes[state.ignoredOneWay] else 0)
+	buffer.writeu8(bytes, offset + 77, state.knockbackTicks)
+	buffer.writeu8(bytes, offset + 78, actorCode[player.kind])
+	buffer.writef32(bytes, offset + 79, combat.hp)
+	buffer.writeu16(bytes, offset + 83, combat.energy * 2)
+	buffer.writeu8(bytes, offset + 85, combat.flame)
+	buffer.writeu8(bytes, offset + 86, combat.burst)
+	buffer.writeu8(bytes, offset + 87, combat.lance)
+	buffer.writeu8(bytes, offset + 88, combat.reload)
+	buffer.writeu8(bytes, offset + 89, combat.slot)
+	buffer.writeu8(bytes, offset + 90, combat.burn)
+	buffer.writeu8(bytes, offset + 91, combat.burnTicks)
+	buffer.writeu8(bytes, offset + 92, combat.burnPulse)
+	buffer.writeu8(bytes, offset + 93, combat.regenBoost)
 end
 
 local function readPlayer(bytes: buffer, offset: number): Packets.PlayerSnapshot
 	local flags = buffer.readu8(bytes, offset + 72)
 	return {
 		userId = buffer.readf64(bytes, offset),
+		kind = actorKinds[buffer.readu8(bytes, offset + 78)],
 		ack = buffer.readu32(bytes, offset + 8),
 		epoch = buffer.readu32(bytes, offset + 12),
 		falls = buffer.readu32(bytes, offset + 16),
@@ -124,29 +163,75 @@ local function readPlayer(bytes: buffer, offset: number): Packets.PlayerSnapshot
 			dropHeld = bit32.btest(flags, 4),
 			team = if bit32.btest(flags, 8) then "Blue" else "Red",
 			formId = if bit32.btest(flags, 16) then "Base" else "Embers",
+			devolved = bit32.btest(flags, 32),
+			split = bit32.btest(flags, 64),
+			knockbackTicks = buffer.readu8(bytes, offset + 77),
 			movementState = movementStates[buffer.readu8(bytes, offset + 73)],
 			airJumpsRemaining = buffer.readu8(bytes, offset + 74),
 			groundedOneWay = platformIds[buffer.readu8(bytes, offset + 75)],
 			ignoredOneWay = platformIds[buffer.readu8(bytes, offset + 76)],
 		},
+		combat = {
+			hp = buffer.readf32(bytes, offset + 79),
+			energy = buffer.readu16(bytes, offset + 83) * 0.5,
+			flame = buffer.readu8(bytes, offset + 85),
+			burst = buffer.readu8(bytes, offset + 86),
+			lance = buffer.readu8(bytes, offset + 87),
+			reload = buffer.readu8(bytes, offset + 88),
+			slot = buffer.readu8(bytes, offset + 89),
+			burn = buffer.readu8(bytes, offset + 90),
+			burnTicks = buffer.readu8(bytes, offset + 91),
+			burnPulse = buffer.readu8(bytes, offset + 92),
+			regenBoost = buffer.readu8(bytes, offset + 93),
+		},
 	}
+end
+
+local function writeVisual(bytes: buffer, offset: number, id: number, kind: number, team: Collision.Team, x: number, y: number)
+	buffer.writeu32(bytes, offset, id)
+	buffer.writeu8(bytes, offset + 4, kind)
+	buffer.writeu8(bytes, offset + 5, if team == "Blue" then 1 else 0)
+	buffer.writef32(bytes, offset + 6, x)
+	buffer.writef32(bytes, offset + 10, y)
 end
 
 function BufferCodec.encodeSnapshot(snapshot: Packets.Snapshot): { buffer }
 	local pages: { buffer } = {}
-	local pageCount = math.max(1, math.ceil(#snapshot.players / MAX_PLAYERS_PER_PAGE))
-	for page = 1, pageCount do
-		local start = (page - 1) * MAX_PLAYERS_PER_PAGE
-		local count = math.min(#snapshot.players - start, MAX_PLAYERS_PER_PAGE)
-		local bytes = buffer.create(SNAPSHOT_HEADER + count * PLAYER_BYTES)
+	local scratch = buffer.create(MAX_PACKET_BYTES)
+	local cursor = SNAPSHOT_HEADER
+	local function finishPage()
+		local bytes = buffer.create(cursor)
+		buffer.copy(bytes, 0, scratch, 0, cursor)
+		table.insert(pages, bytes)
+		cursor = SNAPSHOT_HEADER
+	end
+	local function append(tag: number): number
+		local size = rowBytes[tag] + 1
+		if cursor + size > MAX_PACKET_BYTES then
+			finishPage()
+		end
+		local offset = cursor
+		buffer.writeu8(scratch, offset, tag)
+		cursor += size
+		return offset + 1
+	end
+	for _, player in snapshot.players do
+		writePlayer(scratch, append(PLAYER), player)
+	end
+	for _, shot in snapshot.projectiles do
+		writeVisual(scratch, append(PROJECTILE), shot.id, projectileCode[shot.kind], shot.team, shot.x, shot.y)
+	end
+	for _, effect in snapshot.effects do
+		local offset = append(EFFECT)
+		writeVisual(scratch, offset, effect.id, effectCode[effect.kind], effect.team, effect.x, effect.y)
+		buffer.writef32(scratch, offset + 14, effect.value)
+	end
+	finishPage()
+	for page, bytes in pages do
 		buffer.writeu32(bytes, 0, snapshot.tick)
 		buffer.writef64(bytes, 4, snapshot.time)
 		buffer.writeu16(bytes, 12, page)
-		buffer.writeu16(bytes, 14, pageCount)
-		for index = 1, count do
-			writePlayer(bytes, SNAPSHOT_HEADER + (index - 1) * PLAYER_BYTES, snapshot.players[start + index])
-		end
-		pages[page] = bytes
+		buffer.writeu16(bytes, 14, #pages)
 	end
 	return pages
 end
@@ -156,26 +241,41 @@ function BufferCodec.decodeSnapshotPage(payload: unknown): Packets.SnapshotPage?
 		return nil
 	end
 	local length = buffer.len(payload)
-	local count = (length - SNAPSHOT_HEADER) / PLAYER_BYTES
-	if length < SNAPSHOT_HEADER or length > MAX_PACKET_BYTES or count % 1 ~= 0 then
+	if length < SNAPSHOT_HEADER or length > MAX_PACKET_BYTES then
 		return nil
 	end
-	local page = buffer.readu16(payload, 12)
-	local pageCount = buffer.readu16(payload, 14)
+	local page, pageCount = buffer.readu16(payload, 12), buffer.readu16(payload, 14)
 	if page < 1 or page > pageCount then
 		return nil
 	end
-	local players: { Packets.PlayerSnapshot } = {}
-	for index = 1, count do
-		players[index] = readPlayer(payload, SNAPSHOT_HEADER + (index - 1) * PLAYER_BYTES)
-	end
-	return {
-		tick = buffer.readu32(payload, 0),
-		time = buffer.readf64(payload, 4),
-		page = page,
-		pageCount = pageCount,
-		players = players,
+	local result: Packets.SnapshotPage = {
+		tick = buffer.readu32(payload, 0), time = buffer.readf64(payload, 4),
+		page = page, pageCount = pageCount, players = {}, projectiles = {}, effects = {},
 	}
+	local cursor = SNAPSHOT_HEADER
+	while cursor < length do
+		local tag = buffer.readu8(payload, cursor)
+		local size = rowBytes[tag]
+		local offset = cursor + 1
+		if not size or offset + size > length then
+			return nil
+		end
+		if tag == PLAYER then
+			table.insert(result.players, readPlayer(payload, offset))
+		else
+			local id = buffer.readu32(payload, offset)
+			local kind = buffer.readu8(payload, offset + 4)
+			local team: Collision.Team = if buffer.readu8(payload, offset + 5) == 1 then "Blue" else "Red"
+			local x, y = buffer.readf32(payload, offset + 6), buffer.readf32(payload, offset + 10)
+			if tag == PROJECTILE then
+				table.insert(result.projectiles, { id = id, kind = projectileKinds[kind], team = team, x = x, y = y })
+			else
+				table.insert(result.effects, { id = id, kind = effectKinds[kind], team = team, x = x, y = y, value = buffer.readf32(payload, offset + 14) })
+			end
+		end
+		cursor = offset + size
+	end
+	return result
 end
 
 return BufferCodec

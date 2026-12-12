@@ -3,6 +3,8 @@
 local Palette = require("@game/ReplicatedStorage/Shared/Config/PaletteRegistry")
 local Relics = require("@game/ReplicatedStorage/Shared/Config/RelicRegistry")
 local PlayerState = require("@game/ReplicatedStorage/Shared/Sim/PlayerState")
+local CombatState = require("@game/ReplicatedStorage/Shared/Sim/CombatState")
+local Weapons = require("@game/ReplicatedStorage/Shared/Config/WeaponRegistry").Embers
 
 local HudController = {}
 
@@ -50,6 +52,22 @@ local function text(parent: Frame, name: string, size: number, x: number, y: num
 	return label
 end
 
+local function meter(parent: Frame, y: number): Frame
+	local track = Instance.new("Frame")
+	track.BackgroundColor3 = Color3.fromRGB(49, 63, 76)
+	track.BorderSizePixel = 0
+	track.Position = UDim2.fromOffset(12, y)
+	track.Size = UDim2.new(1, -24, 0, 5)
+	track.ZIndex = 11
+	track.Parent = parent
+	local fill = Instance.new("Frame")
+	fill.BorderSizePixel = 0
+	fill.Size = UDim2.fromScale(1, 1)
+	fill.ZIndex = 12
+	fill.Parent = track
+	return fill
+end
+
 function HudController.new(parent: Frame)
 	local status = panel(parent, "MovementStatus")
 	status.Position = UDim2.fromOffset(20, 62)
@@ -71,7 +89,7 @@ function HudController.new(parent: Frame)
 	width.Parent = controls
 
 	local controlsText = text(controls, "Shortcuts", 14, 12, 2)
-	controlsText.Text = "A/D Move   W/Space Jump   S Drop/Crawl   B Form   T Team   R Reset   F3 Debug"
+	controlsText.Text = "A/D Move   W/Space Jump   S Drop   M1 Attack   M2 Burst   Q/1/2 Swap   B/R Relic   T Team   F3"
 	controlsText.TextXAlignment = Enum.TextXAlignment.Center
 	controlsText.TextWrapped = true
 	controlsText.Size = UDim2.new(1, -24, 1, -4)
@@ -85,14 +103,84 @@ function HudController.new(parent: Frame)
 	local timing = text(debugPanel, "Timing", 14, 12, 42)
 	local reconcile = text(debugPanel, "Reconciliation", 14, 12, 62)
 
-	local function draw(state: PlayerState.State, info: Diagnostics)
+	local healthPanel = panel(parent, "HealthPanel")
+	healthPanel.AnchorPoint = Vector2.new(0, 1)
+	healthPanel.Position = UDim2.new(0, 20, 1, -75)
+	healthPanel.Size = UDim2.new(0.44, 0, 0, 60)
+	local healthLimit = Instance.new("UISizeConstraint")
+	healthLimit.MaxSize = Vector2.new(248, 60)
+	healthLimit.Parent = healthPanel
+	local health = text(healthPanel, "Health", 15, 12, 5)
+	local healthFill = meter(healthPanel, 30)
+	local ailment = text(healthPanel, "Ailment", 12, 12, 36)
+
+	local kit = panel(parent, "WeaponsPanel")
+	kit.AnchorPoint = Vector2.new(1, 1)
+	kit.Position = UDim2.new(1, -20, 1, -75)
+	kit.Size = UDim2.new(0.46, 0, 0, 76)
+	local kitLimit = Instance.new("UISizeConstraint")
+	kitLimit.MaxSize = Vector2.new(268, 76)
+	kitLimit.Parent = kit
+	local selected = text(kit, "Selected", 15, 12, 3)
+	local energyFill = meter(kit, 28)
+	local burst = text(kit, "Burst", 12, 12, 33)
+	local lance = text(kit, "Lance", 12, 12, 51)
+
+	local selector = panel(parent, "RelicSelector")
+	selector.AnchorPoint = Vector2.new(0.5, 0.5)
+	selector.Position = UDim2.fromScale(0.5, 0.46)
+	selector.Size = UDim2.fromOffset(272, 108)
+	selector.ZIndex = 15
+	selector.Visible = false
+	local selectTitle = text(selector, "Title", 14, 16, 11)
+	selectTitle.ZIndex = 16
+	selectTitle.Text = "CHOOSE RELIC"
+	local selectEmbers = Instance.new("TextButton")
+	selectEmbers.Name = "SelectEmbers"
+	selectEmbers.Position = UDim2.fromOffset(16, 43)
+	selectEmbers.Size = UDim2.new(1, -32, 0, 45)
+	selectEmbers.BackgroundColor3 = Color3.fromRGB(80, 47, 42)
+	selectEmbers.TextColor3 = Color3.fromRGB(255, 218, 180)
+	selectEmbers.BorderSizePixel = 0
+	selectEmbers.Font = Enum.Font.Code
+	selectEmbers.TextSize = 17
+	selectEmbers.Text = "Relic of Embers"
+	selectEmbers.ZIndex = 17
+	selectEmbers.Parent = selector
+
+	local function draw(state: PlayerState.State, combat: CombatState.State, info: Diagnostics, canSelect: boolean)
 		form.Text = Relics.Forms[state.formId].displayName
 		form.TextColor3 = Color3.fromHex(string.format("%06X", Palette.Embers[state.team].light))
 		local movement = if state.groundedOneWay then "LEDGE" elseif state.grounded then "GROUND" else "AIR"
-		if state.formId == "Base" and state.movementScale < 1 then
+		if state.devolved or (state.formId == "Base" and state.movementScale < 1) then
 			movement = "CRAWL"
 		end
+		if state.split then
+			movement = "SPLIT"
+		end
 		contact.Text = string.format("%s   /   %s", string.upper(state.team), movement)
+
+		local maxHealth = Relics.Forms[state.formId].maxHealth
+		local label = if state.devolved then (if combat.hp < maxHealth then "REGEN" else "REFORMING") else "HEALTH"
+		health.Text = string.format("%s  %d/%d", label, math.ceil(combat.hp), maxHealth)
+		healthFill.Size = UDim2.fromScale(math.clamp(combat.hp / maxHealth, 0, 1), 1)
+		healthFill.BackgroundColor3 = if state.devolved then Color3.fromRGB(151, 230, 180) else form.TextColor3
+		ailment.Text = if combat.burn > 0 then string.format("AFTERBURN ×%d", combat.burn)
+			elseif state.devolved and combat.regenBoost > 0 then "MOTE REGEN BOOST"
+			elseif state.devolved then "M1 SPLIT   RECLAIM MOTES"
+			elseif canSelect then "B/R RELIC   T TEAM" else ""
+		kit.Visible = not state.devolved
+		if kit.Visible then
+			selected.Text = (if combat.slot == 1 then "FLAME" else "LANCE") .. string.format("   %d/%d", math.floor(combat.energy), Weapons.Energy)
+			energyFill.Size = UDim2.fromScale(combat.energy / Weapons.Energy, 1)
+			energyFill.BackgroundColor3 = form.TextColor3
+			burst.Text = if combat.burst == 0 then "M2  BURST READY" else string.format("M2  BURST %.1fs", combat.burst / 60)
+			lance.Text = if combat.reload > 0 then "2   LANCE RELOADING"
+				elseif combat.lance > 0 then string.format("2   LANCE %.1fs", combat.lance / 60) else "2   LANCE READY"
+		end
+		if not canSelect then
+			selector.Visible = false
+		end
 
 		debugPanel.Visible = info.visible
 		if info.visible then
@@ -103,7 +191,18 @@ function HudController.new(parent: Frame)
 		end
 	end
 
-	return { draw = draw }
+	return {
+		draw = draw,
+		toggleSelector = function() selector.Visible = not selector.Visible end,
+		closeSelector = function() selector.Visible = false end,
+		isSelecting = function() return selector.Visible end,
+		connectSelect = function(onSelect: () -> ())
+			selectEmbers.Activated:Connect(function()
+				selector.Visible = false
+				onSelect()
+			end)
+		end,
+	}
 end
 
 return HudController

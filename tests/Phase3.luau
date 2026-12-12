@@ -3,10 +3,11 @@
 local Codec = require("../src/shared/Net/BufferCodec")
 local Packets = require("../src/shared/Net/PacketTypes")
 local Movement = require("../src/shared/Sim/ArenaMovement")
+local Combat = require("../src/shared/Sim/CombatState")
 
 local inputs: { Packets.Input } = {
-	{ seq = 49, controls = { moveX = -1, jump = false, drop = true }, aimX = -123.6, aimY = 700 },
-	{ seq = 50, controls = { moveX = 1, jump = true, drop = false }, aimX = 1602, aimY = -120 },
+	{ seq = 49, controls = { moveX = -1, jump = false, drop = true, primary = false, alt = false, slot = 1 }, aimX = -123.6, aimY = 700 },
+	{ seq = 50, controls = { moveX = 1, jump = true, drop = false, primary = false, alt = false, slot = 1 }, aimX = 1602, aimY = -120 },
 }
 local encoded = Codec.encodeInputs(5, inputs)
 local decoded = Codec.decodeInputs(encoded)
@@ -37,15 +38,18 @@ state.airJumpsRemaining = 0
 state.ignoredOneWay = "east-ledge"
 local players: { Packets.PlayerSnapshot } = {}
 for i = 1, 13 do
-	players[i] = { userId = if i == 1 then -2 else 9500000000 + i, state = state, ack = 121, epoch = 8, falls = 240, aimX = 713, aimY = 128 }
+	players[i] = {
+		userId = if i == 1 then -2 else 9500000000 + i, kind = "Player", state = state,
+		combat = Combat.new("Base"), ack = 121, epoch = 8, falls = 240, aimX = 713, aimY = 128,
+	}
 end
-local pages = Codec.encodeSnapshot({ tick = 474, time = 1775000440.2501, players = players })
+local pages = Codec.encodeSnapshot({ tick = 474, time = 1775000440.2501, players = players, projectiles = {}, effects = {} })
 assert(#pages == 2 and buffer.len(pages[1]) < 1000)
 local first = Codec.decodeSnapshotPage(pages[1])
 local second = Codec.decodeSnapshotPage(pages[2])
 assert(first and second and first.tick == second.tick and first.time == 1775000440.2501)
 assert(first.page == 1 and second.page == 2 and second.pageCount == 2)
-assert(#first.players == 11 and #second.players == 2 and second.players[2].userId == 9500000013)
+assert(#first.players == 9 and #second.players == 4 and second.players[4].userId == 9500000013)
 local row = first.players[1]
 assert(row.userId == -2 and row.ack == 121 and row.epoch == 8 and row.falls == 240)
 assert(row.aimX == 713 and row.aimY == 128)
@@ -58,8 +62,8 @@ assert(not Codec.decodeSnapshotPage(buffer.create(15)))
 print("PASS paged snapshots preserve player identity and the full prediction state")
 
 local base = Movement.spawn("Red", "Base")
-local walking = Movement.step(base, { moveX = 1, jump = false, drop = false })
-local crawling = Movement.step(base, { moveX = 1, jump = false, drop = true })
+local walking = Movement.step(base, { moveX = 1, jump = false, drop = false, primary = false, alt = false, slot = 1 })
+local crawling = Movement.step(base, { moveX = 1, jump = false, drop = true, primary = false, alt = false, slot = 1 })
 assert(crawling.x < walking.x and crawling.movementScale == 0.8 / 1.15 and base.movementScale == 1)
 local falling = Movement.spawn("Blue", "Embers")
 falling.x, falling.y, falling.grounded = 1240, 690, false

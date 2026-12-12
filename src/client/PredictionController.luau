@@ -3,7 +3,8 @@
 local Packets = require("@game/ReplicatedStorage/Shared/Net/PacketTypes")
 local ArenaMovement = require("@game/ReplicatedStorage/Shared/Sim/ArenaMovement")
 local PlayerState = require("@game/ReplicatedStorage/Shared/Sim/PlayerState")
-local StepPlayer = require("@game/ReplicatedStorage/Shared/Sim/StepPlayer")
+local Controls = require("@game/ReplicatedStorage/Shared/Sim/ControlInput")
+local CombatState = require("@game/ReplicatedStorage/Shared/Sim/CombatState")
 
 local Prediction = {}
 local HISTORY = Packets.HistorySize
@@ -15,6 +16,7 @@ end
 function Prediction.new()
 	local pending: { [number]: Packets.Input } = {}
 	local state: PlayerState.State? = nil
+	local weapons: CombatState.State? = nil
 	local epoch, ack, seq = 0, 0, 0
 	local previous = Vector2.zero
 	local errorOffset = Vector2.zero
@@ -26,6 +28,7 @@ function Prediction.new()
 			epoch, ack, seq = snapshot.epoch, snapshot.ack, snapshot.ack
 			table.clear(pending)
 			state = snapshot.state
+			weapons = table.clone(snapshot.combat)
 			previous = Vector2.new(snapshot.state.x, snapshot.state.y)
 			errorOffset = Vector2.zero
 			return
@@ -40,6 +43,7 @@ function Prediction.new()
 		seq = math.max(seq, ack)
 
 		local corrected = snapshot.state
+		local replayWeapons = table.clone(snapshot.combat)
 		local replayPrevious = Vector2.new(corrected.x, corrected.y)
 		for index = ack + 1, seq do
 			local command = pending[slot(index)]
@@ -48,6 +52,9 @@ function Prediction.new()
 			corrected, fell = ArenaMovement.step(corrected, command.controls)
 			if fell then
 				replayPrevious = Vector2.new(corrected.x, corrected.y)
+				replayWeapons = CombatState.new(corrected.formId)
+			else
+				CombatState.stepWeapons(replayWeapons, corrected.formId == "Embers" and not corrected.devolved, command.controls)
 			end
 		end
 
@@ -55,12 +62,13 @@ function Prediction.new()
 		if error.Magnitude > 0.2 then
 			corrections += 1
 		end
-		errorOffset = if error.Magnitude > 36 then Vector2.zero else errorOffset + error
+		errorOffset = if error.Magnitude > 36 or old.formId ~= corrected.formId then Vector2.zero else errorOffset + error
 		previous = replayPrevious
 		state = corrected
+		weapons = replayWeapons
 	end
 
-	local function step(controls: StepPlayer.Input, aim: Vector2)
+	local function step(controls: Controls.Input, aim: Vector2)
 		local current = state
 		if not current or seq >= ack + HISTORY then
 			return
@@ -73,6 +81,9 @@ function Prediction.new()
 		previous = if fell then Vector2.new(predicted.x, predicted.y) else Vector2.new(current.x, current.y)
 		if fell then
 			errorOffset = Vector2.zero
+			weapons = CombatState.new(predicted.formId)
+		elseif weapons then
+			CombatState.stepWeapons(weapons, predicted.formId == "Embers" and not predicted.devolved, controls)
 		end
 	end
 
@@ -99,6 +110,7 @@ function Prediction.new()
 		batch = batch,
 		drawPosition = drawPosition,
 		state = function() return state end,
+		combat = function() return weapons end,
 		epoch = function() return epoch end,
 		diagnostics = function() return corrections, ack, seq end,
 	}

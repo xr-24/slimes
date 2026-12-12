@@ -4,6 +4,8 @@ local AssetService = game:GetService("AssetService")
 
 local PaletteRegistry = require("@game/ReplicatedStorage/Shared/Config/PaletteRegistry")
 local PlayerState = require("@game/ReplicatedStorage/Shared/Sim/PlayerState")
+local CombatState = require("@game/ReplicatedStorage/Shared/Sim/CombatState")
+local Relics = require("@game/ReplicatedStorage/Shared/Config/RelicRegistry")
 
 local SIZE = 64
 local IMAGE_SIZE = Vector2.new(SIZE, SIZE)
@@ -43,7 +45,7 @@ local function pull(node: Globule, x: number, y: number, width: number, height: 
 	node.width, node.height = width, height
 end
 
-local function rasterize(nodes: { Globule }, mask: buffer, pixels: buffer, colors: { number })
+local function rasterize(nodes: { Globule }, mask: buffer, pixels: buffer, colors: { number }, glow: number)
 	buffer.fill(mask, 0, 0)
 	buffer.fill(pixels, 0, 0)
 	for y = 6, 58 do
@@ -56,7 +58,7 @@ local function rasterize(nodes: { Globule }, mask: buffer, pixels: buffer, color
 				field += weight * weight
 			end
 			if field >= 0.34 then
-				local tone = if field > 1.56 then 5 elseif field > 1.12 then 4 elseif field > 0.68 then 3 else 2
+				local tone = if field > 1.56 - glow then 5 elseif field > 1.12 then 4 elseif field > 0.68 then 3 else 2
 				buffer.writeu8(mask, y * SIZE + x, tone)
 			end
 		end
@@ -78,13 +80,38 @@ local function rasterize(nodes: { Globule }, mask: buffer, pixels: buffer, color
 	end
 end
 
-function Renderer.new(parent: Frame)
+function Renderer.new(parent: Frame, dummyName: string?)
 	local image = Instance.new("ImageLabel")
 	image.Name = "ElementalSprite"
 	image.BackgroundTransparency = 1
 	image.ResampleMode = Enum.ResamplerMode.Pixelated
 	image.ZIndex = 6
 	image.Parent = parent
+
+	local spark = Instance.new("Frame")
+	spark.Name = "Afterburn"
+	spark.Visible = false
+	spark.BorderSizePixel = 0
+	spark.BackgroundColor3 = Color3.fromRGB(255, 164, 84)
+	spark.Rotation = 45
+	spark.ZIndex = 7
+	spark.Parent = parent
+
+	local marker: TextLabel? = nil
+	if dummyName then
+		local label = Instance.new("TextLabel")
+		label.Name = "DummyLabel"
+		label.Font = Enum.Font.Code
+		label.BackgroundTransparency = 1
+		label.TextStrokeTransparency = 0.35
+		label.TextColor3 = Color3.fromRGB(221, 232, 235)
+		label.TextSize = 12
+		label.AnchorPoint = Vector2.new(0.5, 1)
+		label.Size = UDim2.fromOffset(165, 16)
+		label.ZIndex = 8
+		label.Parent = parent
+		marker = label
+	end
 
 	local ok, result = pcall(function()
 		return AssetService:CreateEditableImage({ Size = IMAGE_SIZE })
@@ -129,9 +156,11 @@ function Renderer.new(parent: Frame)
 	local lastForm: string? = nil
 	local lastTeam: string? = nil
 	local colors = table.create(5, 0)
+	local sparkTime = 0
 
 	local function draw(
 		state: PlayerState.State,
+		combat: CombatState.State,
 		position: Vector2,
 		zoom: number,
 		aim: Vector2,
@@ -139,9 +168,20 @@ function Renderer.new(parent: Frame)
 		upload: boolean
 	)
 		local palette = PaletteRegistry[state.formId][state.team]
-		local crawling = state.formId == "Base" and state.movementScale < 1
+		local crawling = state.formId == "Base" and (state.devolved or state.movementScale < 1)
 		local unit = state.scale * zoom
 		local feet = position + Vector2.new(0, 24 * unit)
+		sparkTime += dt
+		spark.Visible = combat.burn > 0
+		if spark.Visible then
+			spark.Position = UDim2.fromOffset(math.round(position.X + math.sin(sparkTime * 16) * 8 * unit),
+				math.round(feet.Y - (31 + math.sin(sparkTime * 23) * 5) * unit))
+			spark.Size = UDim2.fromOffset(3 * zoom, 3 * zoom)
+		end
+		if marker then
+			marker.Position = UDim2.fromOffset(math.round(position.X), math.round(feet.Y - 42 * unit - 6))
+			marker.Text = string.format("%s  %d/%d", dummyName or "", math.ceil(combat.hp), Relics.Forms[state.formId].maxHealth)
+		end
 		if fallback then
 			local width = (if crawling then 21 else 15) * unit
 			local height = (if crawling then 9 elseif state.formId == "Base" then 22 else 32) * unit
@@ -192,6 +232,12 @@ function Renderer.new(parent: Frame)
 				pull(nodes[3], 32 + lean * 1.6, 31 - lift + squash, 5.4, 8 + flicker, snap)
 				pull(nodes[4], 28 + lean * 1.8, 26 + flicker * 2, 2.1, 5, snap)
 				pull(nodes[5], 36 + lean * 1.6, 27 - flicker * 2, 2.7, 5.6, snap)
+			elseif crawling and state.split then
+				pull(nodes[1], 32, 52, 9, 3, snap)
+				pull(nodes[2], 25, 49 + bob, 4.3, 5.2, snap)
+				pull(nodes[3], 39, 49 - bob, 4.3, 5.2, snap)
+				pull(nodes[4], 22, 53, 4.8, 2.5, snap)
+				pull(nodes[5], 42, 53, 4.8, 2.5, snap)
 			elseif crawling then
 				pull(nodes[1], 32, 51, 8.3, 4.5, snap)
 				pull(nodes[2], 32 + facing * 5, 50, 5.6, 4.6 + bob, snap)
@@ -207,7 +253,7 @@ function Renderer.new(parent: Frame)
 			end
 		end
 		lastForm, lastTeam = state.formId, state.team
-		rasterize(nodes, mask, pixels, colors)
+		rasterize(nodes, mask, pixels, colors, if combat.flame > 0 then 0.32 else 0)
 		editable:WritePixelsBuffer(Vector2.zero, IMAGE_SIZE, pixels)
 	end
 
@@ -218,6 +264,12 @@ function Renderer.new(parent: Frame)
 			image.Visible = visible and editable ~= nil
 			if fallback then
 				fallback.Visible = visible
+			end
+			if marker then
+				marker.Visible = visible
+			end
+			if not visible then
+				spark.Visible = false
 			end
 		end,
 	}

@@ -30,7 +30,7 @@ function RemoteInterpolator.sample(track: Track, time: number): (Packets.PlayerS
 	local first = track[1]
 	local second = track[2]
 	local player = first.player
-	if not second or player.epoch ~= second.player.epoch or time <= first.time then
+	if not second or player.epoch ~= second.player.epoch or player.state.formId ~= second.player.state.formId or time <= first.time then
 		return player, position(player), aim(player)
 	end
 

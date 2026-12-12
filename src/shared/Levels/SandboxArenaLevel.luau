@@ -42,14 +42,16 @@ local playerSpawns: { read [WorldCollision.Team]: { read x: number, read y: numb
 	Blue = table.freeze({ x = 1516, y = 536 }),
 }
 
+local spawnRooms: { read [WorldCollision.Team]: AABB.Bounds } = {
+	Red = table.freeze(AABB.fromEdges(0, 452, 172, 560)),
+	Blue = table.freeze(AABB.fromEdges(1446, 452, 1600, 560)),
+}
+
 return table.freeze({
 	width = 1600,
 	height = 700,
 	colliders = table.freeze(colliders),
-	spawnRooms = table.freeze({
-		Red = table.freeze(AABB.fromEdges(0, 452, 172, 560)),
-		Blue = table.freeze(AABB.fromEdges(1446, 452, 1600, 560)),
-	}),
+	spawnRooms = table.freeze(spawnRooms),
 	playerSpawns = table.freeze(playerSpawns),
 	killbox = table.freeze(AABB.fromEdges(1180, 625, 1300, 700)),
 	dummySpawns = table.freeze({
