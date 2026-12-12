@@ -14,12 +14,12 @@ export type Palette = {
 type Teams = { read [WorldCollision.Team]: Palette }
 
 local base: Teams = {
-	Red = table.freeze({ rim = 0x211924, shade = 0x49384D, body = 0x805870, light = 0xF37582, core = 0xFFE4C5 }),
-	Blue = table.freeze({ rim = 0x111F31, shade = 0x2E4163, body = 0x526E9D, light = 0x7BC8F4, core = 0xD9FCF9 }),
+	Red = table.freeze({ rim = 0x110B16, shade = 0x302239, body = 0x624057, light = 0xC65A72, core = 0xFCA6A2 }),
+	Blue = table.freeze({ rim = 0x0A111D, shade = 0x202D47, body = 0x3C5978, light = 0x62A9DC, core = 0xAFF5F4 }),
 }
 local embers: Teams = {
-	Red = table.freeze({ rim = 0x361521, shade = 0xAC3440, body = 0xEF603F, light = 0xFFAE63, core = 0xFFF2BF }),
-	Blue = table.freeze({ rim = 0x12203F, shade = 0x2752A3, body = 0x3785F5, light = 0x67DAFD, core = 0xE1FEFF }),
+	Red = table.freeze({ rim = 0x28121F, shade = 0x71283C, body = 0xCE473E, light = 0xFF8E51, core = 0xFFF0A5 }),
+	Blue = table.freeze({ rim = 0x0A172E, shade = 0x263D7C, body = 0x326DDD, light = 0x60CEF7, core = 0xCFFBFF }),
 }
 local palettes: { read [Relics.FormId]: Teams } = { Base = table.freeze(base), Embers = table.freeze(embers) }
 
