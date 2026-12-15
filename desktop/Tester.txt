@@ -1,0 +1,49 @@
+SLIME ARENA     /     Windows x64     /     Offline playtest
+
+Extract the folder and double-click SlimeArena.exe. No installer, Roblox
+account or network connection is needed. This is an unsigned test build.
+
+F5   Vesper free-for-all against five bots (default)
+F6   Flat practice with two dummies
+F7   King of the Hill on Basalt with three local bots
+F9   Vesper practice with two dummies
+R    Restart this scene
+F1 or Esc   Pause, free the cursor and show controls. Alt+F4 closes the window.
+
+A / D move and W jumps. Aim with the mouse. Use S or Down to crouch
+or drop through ledges. Press Shift + S or Shift + Down to cycle through
+your bar with Splash. Number keys pick a core directly with Orbit.
+
+In FFA, press 1-3 to switch between your rolled cores anywhere while
+alive. Pickups add more slots. Your health percentage and each core's
+ammo and cooldowns carry over. First to 15 kills wins, or the highest
+score after five minutes. Ties go to overtime.
+
+Practice gives you all seven cores. In King of the Hill, select an
+available core in spawn. Follow the slot numbers on the bottom bar.
+
+Left click fires. Space uses the secondary. Hold Space to fly as Magma.
+Hold W as Water to bounce. Left click heals allies or drains enemies.
+Right click fires drops. Space triggers Surge on an ally. Right click also pops Gale bubbles, toggles Ice block or grows
+Bloom's thorn plant. Shift + right click grows a healing lily as Bloom.
+Press W again in midair as Tempest and use A / D to steer.
+
+VISUAL COMPARISON
+
+F2   Toggle between redrawing all bodies every tick and the Roblox
+     client's cadence (local 30, other moving 20, resting targets 12 Hz).
+F3   Show measured frame rate and selected animation cadence.
+F4   Toggle the HUD and crosshair for clean captures.
+F8   Save the 640 x 360 framebuffer as a lossless BMP in Pictures.
+F11  Toggle fullscreen. Black margins preserve whole pixels.
+
+The simulation targets 60 ticks per second in both modes. Focus loss
+pauses the client. Compare the same scene at the same scale. F2 only
+controls body redraws. It cannot reproduce Roblox networking or Studio
+performance. This build has a compact HUD and no audio or online services.
+
+Please include the scene, core, F2 setting, FPS, and steps to reproduce
+when reporting an issue. A short recording helps for motion problems.
+
+Luau and Lua notices are included. Interface lettering uses PixelSplitter
+by Manfred Klein and Karmatic Arcade by Vic Fieger.

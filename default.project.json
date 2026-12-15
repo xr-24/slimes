@@ -8,6 +8,9 @@
         "Technology": "Voxel"
       }
     },
+    "ReplicatedFirst": {
+      "$path": "src/first"
+    },
     "ReplicatedStorage": {
       "Shared": {
         "$path": "src/shared"

@@ -5,3 +5,5 @@
 *.rbxlx
 *.rbxl.lock
 *.rbxlx.lock
+__pycache__/
+*.py[cod]

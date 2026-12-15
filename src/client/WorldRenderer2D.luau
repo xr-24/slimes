@@ -2,7 +2,7 @@
 
 local AABB = require("@game/ReplicatedStorage/Shared/Math/AABB")
 local Arena = require("@game/ReplicatedStorage/Shared/Levels/SandboxArenaLevel")
-local Palette = require("@game/ReplicatedStorage/Shared/Config/PaletteRegistry")
+local MapArt = require("./MapArtRenderer")
 local Camera2D = require("./Camera2D")
 
 type Tile = {
@@ -20,6 +20,20 @@ function WorldRenderer.new(parent: Frame)
 	scene.Parent = parent
 
 	local tiles: { Tile } = {}
+	local created: { Instance } = {}
+	local lastZoom = 0
+	local builtRevision = -1
+	local mountedArtId: string? = nil
+	local artMount: { draw: (Camera2D.View) -> (), destroy: () -> () }? = nil
+	local function release()
+		if artMount then
+			artMount.destroy()
+		end
+		artMount = nil
+		mountedArtId = nil
+	end
+	scene.Destroying:Once(release)
+
 	local function addTile(name: string, bounds: AABB.Bounds, rgb: number, layer: number): Frame
 		local tile = Instance.new("Frame")
 		tile.Name = name
@@ -28,71 +42,100 @@ function WorldRenderer.new(parent: Frame)
 		tile.ZIndex = layer
 		tile.Parent = scene
 		table.insert(tiles, { view = tile, bounds = bounds })
+		table.insert(created, tile)
 		return tile
 	end
 
-	local function addMarker(name: string, label: string, bounds: AABB.Bounds, color: Color3)
-		local marker = Instance.new("TextLabel")
-		marker.Name = name
-		marker.Text = label
-		marker.Font = Enum.Font.Code
-		marker.TextColor3 = color
-		marker.TextScaled = true
-		marker.BackgroundTransparency = 1
-		marker.ZIndex = 4
-		marker.Parent = scene
-		table.insert(tiles, { view = marker, bounds = bounds })
-	end
-
-	for x = 80, Arena.width - 1, 80 do
-		addTile("Grid", AABB.fromEdges(x, 0, x + 1, Arena.height), 0x1C3039, 1)
-	end
-	for y = 40, Arena.height - 1, 40 do
-		addTile("Grid", AABB.fromEdges(0, y, Arena.width, y + 1), 0x1C3039, 1)
-	end
-
-	local red, blue = Arena.spawnRooms.Red, Arena.spawnRooms.Blue
-	addTile("RedRoom", red, 0x312531, 2)
-	addTile("BlueRoom", blue, 0x1E3046, 2)
-	addMarker("RedRoomMarker", "RED SPAWN", AABB.fromEdges(12, 462, 160, 471), Color3.fromRGB(241, 166, 150))
-	addMarker("BlueRoomMarker", "BLUE SPAWN", AABB.fromEdges(1458, 462, 1588, 471), Color3.fromRGB(143, 204, 251))
-
-	local pit = Arena.killbox
-	addTile("Killbox", pit, 0x381F29, 2)
-	addTile("KillboxLip", AABB.fromEdges(pit.left, pit.top, pit.right, pit.top + 2), 0xEF7D63, 3)
-	for x = pit.left + 4, pit.right - 4, 12 do
-		addTile("PitStripe", AABB.fromEdges(x, pit.top + 3, x + 5, pit.bottom), 0x502B34, 3)
-	end
-	addMarker("KillboxMarker", "KILLBOX", AABB.fromEdges(pit.left, pit.top + 14, pit.right, pit.top + 25), Color3.fromRGB(255, 189, 160))
-
-	for _, collider in Arena.colliders do
-		local bounds = collider.bounds
-		local color = 0x304653
-		local edge = 0x698694
-		if collider.kind == "OneWay" then
-			color, edge = 0x28535A, 0x66BDB6
-		elseif collider.kind == "TeamGate" and collider.passTeam then
-			local team = Palette.Embers[collider.passTeam]
-			color, edge = team.shade, team.light
+	local function rebuild()
+		local sgg = Arena.sgg
+		local artId: string? = if sgg and sgg.artId then sgg.artId elseif Arena.id == "ctf_vesper" then "ctf_vesper" else nil
+		if artMount and mountedArtId == artId then
+			builtRevision = Arena.revision
+			return
 		end
-		local tile = addTile(collider.id, bounds, color, 3)
-		if collider.kind == "TeamGate" then
-			tile.BackgroundTransparency = 0.34
+		release()
+		for _, item in created do
+			item:Destroy()
+		end
+		table.clear(created)
+		table.clear(tiles)
+		lastZoom = 0
+		builtRevision = Arena.revision
+
+		local theme = Arena.theme
+		parent.BackgroundColor3 = Color3.fromHex(string.format("%06X", theme.sky))
+
+		if artId then
+			local defaultScale = if sgg and sgg.artScale then sgg.artScale else 2
+			local defaultCenter = if sgg and sgg.parallaxCenter then sgg.parallaxCenter
+				elseif artId == "ctf_vesper" then { x = 2229, y = 807 } else nil
+			artMount = MapArt.mount(scene, parent, artId, defaultScale, defaultCenter)
+			if artMount then
+				mountedArtId = artId
+				return
+			end
+		end
+		if Arena.hill then
+			local stepCount = math.max(1, math.floor(Arena.width / 40) - 1)
+			local seed = Arena.pillarSeed
+			for i = 0, stepCount do
+				local x = i * 40
+				local top = 478 - (i * seed % 11) * 16
+				addTile("Pillar", AABB.fromEdges(x, top, x + 38, 560), theme.pillar, 1)
+				addTile("Cap", AABB.fromEdges(x, top, x + 38, top + 3), theme.pillarCap, 1)
+			end
+			for side = 0, 1 do
+				local room = if side == 0 then Arena.spawnRooms.Red else Arena.spawnRooms.Blue
+				addTile("Sanctuary", room, if side == 0 then 0x392A32 else 0x20364D, 2)
+				local spawn = if side == 0 then Arena.playerSpawns.Red else Arena.playerSpawns.Blue
+				local x = spawn.x
+				for _, b in { AABB.fromEdges(x - 9, 485, x + 9, 491), AABB.fromEdges(x - 3, 479, x + 3, 497) } do
+					addTile("Resupply", b, if side == 0 then 0xDA8070 else 0x68ADE1, 3)
+				end
+			end
 		end
 
-		local lip = AABB.fromEdges(bounds.left, bounds.top, bounds.right, bounds.top + 1)
-		addTile(collider.id .. "Top", lip, edge, 4)
-		if collider.kind == "OneWay" then
-			for x = bounds.left + 3, bounds.right - 4, 12 do
-				addTile("LedgeDash", AABB.fromEdges(x, bounds.bottom - 3, x + 4, bounds.bottom - 2), edge, 4)
+		for _, collider in Arena.colliders do
+			local b = collider.bounds
+			if collider.id == "ceiling" or b.right <= 0 or b.left >= Arena.width then
+				continue
+			end
+			local ledge, gate = collider.kind == "OneWay", collider.kind == "TeamGate"
+			local edge = if gate then (if collider.passTeam == "Red" then 0xFA826A else 0x71BCFF)
+				elseif ledge then theme.ledgeEdge else theme.solidEdge
+			local tile = addTile(collider.id, b, if gate then edge elseif ledge then theme.ledge else theme.solid, 3)
+			if gate then
+				tile.BackgroundTransparency = 0.76
+				for y = b.top, b.bottom - 3, 9 do
+					addTile("Seal", AABB.fromEdges(b.left + 3, y, b.left + 5, y + 4), edge, 4)
+				end
+			else
+				addTile("Surface", AABB.fromEdges(b.left, b.top, b.right, b.top + (if Arena.hill then 2 else 1)), edge, 4)
+				if Arena.hill then
+					if ledge then
+						for x = b.left + 4, b.right - 5, 12 do
+							addTile("Drop", AABB.fromEdges(x, b.top + 4, x + 4, b.top + 5), edge, 4)
+						end
+					else
+						addTile("Shadow", AABB.fromEdges(b.left, b.bottom - 4, b.right, b.bottom), theme.shadow, 4)
+					end
+				end
 			end
 		end
 	end
 
-	local lastZoom = 0
+	rebuild()
+
 	local function draw(view: Camera2D.View)
+		if builtRevision ~= Arena.revision then
+			rebuild()
+		end
 		local zoom = view.zoom
 		scene.Position = UDim2.fromOffset(view.offset.X, view.offset.Y)
+		if artMount then
+			artMount.draw(view)
+			return
+		end
 		if lastZoom == zoom then
 			return
 		end
@@ -104,7 +147,11 @@ function WorldRenderer.new(parent: Frame)
 		end
 	end
 
-	return { scene = scene, draw = draw }
+	return {
+		scene = scene,
+		draw = draw,
+		rebuild = rebuild,
+	}
 end
 
 return WorldRenderer

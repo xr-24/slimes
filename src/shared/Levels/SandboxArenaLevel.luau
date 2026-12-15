@@ -1,62 +1,97 @@
 --!strict
 
-local AABB = require("../Math/AABB")
+local MapTypes = require("../Maps/MapTypes")
+local MapRegistry = require("../Maps/MapRegistry")
 local WorldCollision = require("../Sim/WorldCollision")
 
-local function collider(
-	id: string, kind: WorldCollision.ColliderKind,
-	left: number, top: number, right: number, bottom: number,
-	passTeam: WorldCollision.Team?
-): WorldCollision.Collider
-	return table.freeze({
-		id = id,
-		kind = kind,
-		bounds = table.freeze(AABB.fromEdges(left, top, right, bottom)),
-		passTeam = passTeam,
-	})
+type MapDefinition = MapTypes.MapDefinition
+
+local initial = MapRegistry.require(MapRegistry.DefaultPracticeId)
+
+local listeners: { (MapDefinition, number) -> () } = {}
+
+local arena = {
+	id = initial.id,
+	code = initial.code,
+	displayName = initial.displayName,
+	mode = initial.mode,
+	width = initial.width,
+	height = initial.height,
+	hill = initial.hill,
+	colliders = initial.colliders,
+	platforms = initial.platforms,
+	point = initial.point,
+	ringCenter = initial.ringCenter,
+	upperBarY = initial.upperBarY,
+	spawnRooms = initial.spawnRooms,
+	playerSpawns = initial.playerSpawns,
+	spawns = nil :: MapTypes.SpawnPool?,
+	killbox = initial.killbox,
+	sites = initial.sites,
+	theme = initial.theme,
+	pillarSeed = initial.pillarSeed,
+	sgg = nil :: MapTypes.SggMapData?,
+	activeEntities = {} :: { [string]: boolean },
+	dynamicColliders = {} :: { WorldCollision.Collider },
+	definition = initial,
+	revision = 1,
+}
+
+local function apply(mapDef: MapDefinition, modeOverride: MapTypes.GameMode?)
+	local resolvedMode: MapTypes.GameMode = modeOverride or mapDef.mode
+	local ext = mapDef :: MapTypes.SggMapDefinition
+	arena.id = mapDef.id
+	arena.code = mapDef.code
+	arena.displayName = mapDef.displayName
+	arena.mode = resolvedMode
+	arena.width = mapDef.width
+	arena.height = mapDef.height
+	arena.hill = if modeOverride ~= nil then (resolvedMode == "KOTH") else mapDef.hill
+	arena.colliders = mapDef.colliders
+	arena.platforms = mapDef.platforms
+	arena.point = mapDef.point
+	arena.ringCenter = mapDef.ringCenter
+	arena.upperBarY = mapDef.upperBarY
+	arena.spawnRooms = mapDef.spawnRooms
+	arena.playerSpawns = mapDef.playerSpawns
+	arena.spawns = ext.spawns
+	arena.killbox = mapDef.killbox
+	arena.sites = mapDef.sites
+	arena.theme = mapDef.theme
+	arena.pillarSeed = mapDef.pillarSeed
+	arena.sgg = ext.sgg
+	table.clear(arena.activeEntities)
+	table.clear(arena.dynamicColliders)
+	arena.definition = mapDef
+	arena.revision += 1
+	for _, cb in listeners do
+		cb(mapDef, arena.revision)
+	end
 end
 
-local colliders = {
-	collider("west-wall", "Solid", -24, -24, 0, 700),
-	collider("east-wall", "Solid", 1600, -24, 1624, 700),
-	collider("ceiling", "Solid", 0, -24, 1600, 0),
-	collider("west-floor", "Solid", 0, 560, 1180, 586),
-	collider("east-floor", "Solid", 1300, 560, 1600, 586),
-	collider("pit-west-wall", "Solid", 1156, 586, 1180, 700),
-	collider("pit-east-wall", "Solid", 1300, 586, 1324, 700),
-	collider("red-gate", "TeamGate", 172, 452, 188, 560, "Red"),
-	collider("red-roof", "Solid", 0, 440, 190, 452),
-	collider("blue-gate", "TeamGate", 1430, 452, 1446, 560, "Blue"),
-	collider("blue-roof", "Solid", 1428, 440, 1600, 452),
-	collider("step-sample", "Solid", 244, 555, 280, 560),
-	collider("west-approach", "Solid", 320, 520, 498, 560),
-	collider("west-ledge", "OneWay", 445, 475, 616, 482),
-	collider("center-ledge", "OneWay", 628, 430, 892, 437),
-	collider("east-ledge", "OneWay", 903, 475, 1046, 482),
-	collider("east-approach", "Solid", 1002, 520, 1148, 560),
-	collider("pit-ledge", "OneWay", 1180, 550, 1210, 557),
-}
+function arena.load(mapId: string, modeOverride: MapTypes.GameMode?): MapDefinition
+	local mapDef = MapRegistry.require(mapId)
+	apply(mapDef, modeOverride)
+	return mapDef
+end
 
-local playerSpawns: { read [WorldCollision.Team]: { read x: number, read y: number } } = {
-	Red = table.freeze({ x = 84, y = 536 }),
-	Blue = table.freeze({ x = 1516, y = 536 }),
-}
+function arena.setMode(mode: MapTypes.GameMode)
+	arena.mode = mode
+	arena.hill = mode == "KOTH"
+end
 
-local spawnRooms: { read [WorldCollision.Team]: AABB.Bounds } = {
-	Red = table.freeze(AABB.fromEdges(0, 452, 172, 560)),
-	Blue = table.freeze(AABB.fromEdges(1446, 452, 1600, 560)),
-}
+function arena.configure(playHill: boolean)
+	arena.load(if playHill then MapRegistry.DefaultKothId else MapRegistry.DefaultPracticeId)
+end
 
-return table.freeze({
-	width = 1600,
-	height = 700,
-	colliders = table.freeze(colliders),
-	spawnRooms = table.freeze(spawnRooms),
-	playerSpawns = table.freeze(playerSpawns),
-	killbox = table.freeze(AABB.fromEdges(1180, 625, 1300, 700)),
-	dummySpawns = table.freeze({
-		Target = table.freeze({ x = 792, y = 406, team = "Blue" }),
-		Turret = table.freeze({ x = 1054, y = 496, team = "Blue" }),
-		BurningAlly = table.freeze({ x = 372, y = 496, team = "Red" }),
-	}),
-})
+function arena.onChange(cb: (MapDefinition, number) -> ()): () -> ()
+	table.insert(listeners, cb)
+	return function()
+		local index = table.find(listeners, cb)
+		if index then
+			table.remove(listeners, index)
+		end
+	end
+end
+
+return arena

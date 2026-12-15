@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.24)
+project(SlimeArena LANGUAGES C CXX RC)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+set(LUAU_STATIC_CRT ON CACHE BOOL "")
+set(LUAU_BUILD_TESTS OFF CACHE BOOL "")
+add_subdirectory("${CMAKE_BINARY_DIR}/luau-0.750" luau EXCLUDE_FROM_ALL)
+add_executable(SlimeArena WIN32 main.cpp "${CMAKE_BINARY_DIR}/game.rc")
+target_compile_features(SlimeArena PRIVATE cxx_std_17)
+target_link_libraries(SlimeArena PRIVATE Luau.VM Luau.CodeGen winmm)
+

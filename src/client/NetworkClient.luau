@@ -14,11 +14,15 @@ type Assembly = {
 
 local NetworkClient = {}
 
-function NetworkClient.connect(onSnapshot: (Packets.Snapshot) -> ())
+function NetworkClient.connect(
+	onSnapshot: (Packets.Snapshot) -> (),
+	onControl: ((Packets.ControlMessage) -> ())?
+)
 	local folder = ReplicatedStorage:WaitForChild(Packets.RemoteFolder)
 	local input = folder:WaitForChild(Packets.InputRemote) :: UnreliableRemoteEvent
 	local snapshots = folder:WaitForChild(Packets.SnapshotRemote) :: UnreliableRemoteEvent
 	local action = folder:WaitForChild(Packets.ActionRemote) :: RemoteEvent
+	local control = folder:WaitForChild(Packets.ControlRemote) :: RemoteEvent?
 
 	local newest = 0
 	local published = 0
@@ -64,10 +68,12 @@ function NetworkClient.connect(onSnapshot: (Packets.Snapshot) -> ())
 		assembly.received += 1
 		if assembly.received == assembly.pageCount then
 			local frame: Packets.Snapshot = {
-				tick = page.tick, time = assembly.time, players = {}, projectiles = {}, effects = {},
+				tick = page.tick, time = assembly.time, players = {}, projectiles = {}, effects = {}, goo = {},
 			}
 			for index = 1, assembly.pageCount do
 				local part = assembly.pages[index]
+				if part.meta then frame.meta = part.meta end
+				if part.hill then frame.hill = part.hill end
 				for _, player in part.players do
 					table.insert(frame.players, player)
 				end
@@ -77,10 +83,27 @@ function NetworkClient.connect(onSnapshot: (Packets.Snapshot) -> ())
 				for _, effect in part.effects do
 					table.insert(frame.effects, effect)
 				end
+				for _, chunk in part.goo do
+					table.insert(frame.goo, chunk)
+				end
 			end
 			deliver(frame)
 		end
 	end)
+
+	if control and onControl then
+		control.OnClientEvent:Connect(function(message: unknown)
+			if type(message) == "table" then
+				onControl(message :: Packets.ControlMessage)
+			end
+		end)
+	end
+
+	local function resetOrdering()
+		newest = 0
+		published = 0
+		table.clear(inFlight)
+	end
 
 	return {
 		sendInputs = function(epoch: number, commands: { Packets.Input })
@@ -91,6 +114,7 @@ function NetworkClient.connect(onSnapshot: (Packets.Snapshot) -> ())
 		sendAction = function(request: string, epoch: number)
 			action:FireServer(request, epoch)
 		end,
+		resetOrdering = resetOrdering,
 	}
 end
 

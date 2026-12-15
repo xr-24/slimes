@@ -25,6 +25,9 @@ local function stepPlayer(
 	local startedGrounded = player.grounded
 	local dropPlatform = player.groundedOneWay
 	local jumped = false
+	if player.formId ~= "Water" or not input.jump or input.drop then
+		nextPlayer.bounceY = nil
+	end
 
 	if startedGrounded and input.drop and not player.dropHeld and dropPlatform then
 		nextPlayer.ignoredOneWay = dropPlatform
@@ -32,6 +35,9 @@ local function stepPlayer(
 	elseif input.jump and not player.jumpHeld and (startedGrounded or player.airJumpsRemaining > 0) then
 		nextPlayer.vy = MovementModel.jumpVelocity(form.jumpStrength)
 		jumped = true
+		if player.formId=="Water" and not input.drop then
+			nextPlayer.bounceY = math.round(player.y)
+		end
 		if not startedGrounded then
 			nextPlayer.airJumpsRemaining -= 1
 		end
@@ -71,7 +77,19 @@ local function stepPlayer(
 	nextPlayer.grounded = ground ~= nil
 	nextPlayer.groundedOneWay = if ground and ground.kind == "OneWay" then ground.id else nil
 	if ground then
-		nextPlayer.vy = 0
+		local origin = nextPlayer.bounceY
+		if origin and not startedGrounded and nextPlayer.vy>0 then
+			-- Civilian's held pogo. Only a lower landing adds fall energy.
+			local speed = -MovementModel.jumpVelocity(form.jumpStrength)
+			local excess = math.max(0,nextPlayer.vy-speed*1.125)
+			local bonus = if nextPlayer.y>origin+1 then 1.3*(1-math.exp(-excess/(0.7*speed))) else 0
+			nextPlayer.vy = -speed*(1.125+bonus)
+			nextPlayer.bounceY = math.round(nextPlayer.y)
+			nextPlayer.grounded, nextPlayer.groundedOneWay = false, nil
+		else
+			nextPlayer.vy = 0
+			nextPlayer.bounceY = nil
+		end
 		nextPlayer.airJumpsRemaining = form.maxAirJumps
 	elseif move.hitCeiling then
 		nextPlayer.vy = 0

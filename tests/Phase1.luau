@@ -3,7 +3,7 @@
 local Config = require("../src/shared/Config/SimulationConfig")
 local Relics = require("../src/shared/Config/RelicRegistry")
 local AABB = require("../src/shared/Math/AABB")
-local Arena = require("../src/shared/Levels/SandboxArenaLevel")
+local Arena = require("./CollisionFixture")
 local Movement = require("../src/shared/Sim/MovementModel")
 local PlayerState = require("../src/shared/Sim/PlayerState")
 local step = require("../src/shared/Sim/StepPlayer")
@@ -110,12 +110,12 @@ check("team gates allow the owning team through on both sides", function()
 	assert(advance(Arena, red, right, 60).x > 188)
 
 	local left = { moveX = -1, jump = false, drop = false }
-	local fromOutside = PlayerState.new(220, redSpawn.y, "Blue", "Embers")
+	local fromOutside = PlayerState.new(220, redSpawn.y, "Blue", "Magma")
 	near(advance(Arena, fromOutside, left, 60).x, 195)
 end)
 
 check("Embers jumps up through a ledge and lands from above", function()
-	local initial = PlayerState.new(470, 496, "Red", "Embers")
+	local initial = PlayerState.new(470, 496, "Red", "Magma")
 	local grounded = step(Arena, initial, idle)
 	assert(grounded.grounded and grounded.groundedOneWay == nil)
 	local landed = advance(Arena, grounded, jump, 50)
@@ -133,7 +133,7 @@ check("holding drop passes one ledge and catches the next", function()
 	local top: Collision.Collider = { id = "top", kind = "OneWay", bounds = AABB.fromEdges(0, 100, 200, 106) }
 	local lower: Collision.Collider = { id = "lower", kind = "OneWay", bounds = AABB.fromEdges(0, 140, 200, 146) }
 	local world = { colliders = { top, lower } }
-	local grounded = step(world, PlayerState.new(80, 76, "Red", "Embers"), idle)
+	local grounded = step(world, PlayerState.new(80, 76, "Red", "Magma"), idle)
 	assert(grounded.groundedOneWay == top.id)
 	local dropping = step(world, grounded, drop)
 	assert(not dropping.grounded and dropping.ignoredOneWay == top.id)
@@ -142,7 +142,7 @@ check("holding drop passes one ledge and catches the next", function()
 end)
 
 check("Base has one air jump and Embers has none", function()
-	for _, formId in { "Base" :: Relics.FormId, "Embers" :: Relics.FormId } do
+	for _, formId in { "Base" :: Relics.FormId, "Magma" :: Relics.FormId } do
 		local grounded = step(Arena, PlayerState.new(220, 536, "Red", formId), idle)
 		local firstJump = advance(Arena, grounded, jump, 21)
 		local released = step(Arena, firstJump, idle)
@@ -162,7 +162,7 @@ check("Base has one air jump and Embers has none", function()
 end)
 
 check("a fall through the pit enters the environmental killbox", function()
-	local player = PlayerState.new(1240, 520, "Red", "Embers")
+	local player = PlayerState.new(1240, 520, "Red", "Magma")
 	for _ = 1, 60 do
 		player = step(Arena, player, idle)
 		if AABB.overlaps(PlayerState.bounds(player), Arena.killbox) then
@@ -174,7 +174,7 @@ check("a fall through the pit enters the environmental killbox", function()
 end)
 
 check("replaying the same inputs produces identical state without mutating its baseline", function()
-	local baseline = PlayerState.new(470, 496, "Red", "Embers")
+	local baseline = PlayerState.new(470, 496, "Red", "Magma")
 	local function run()
 		local player = step(Arena, baseline, idle)
 		player = advance(Arena, player, jump, 50)

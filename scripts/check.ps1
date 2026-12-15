@@ -39,6 +39,24 @@ try {
     Invoke-Checked $luau @('tests/Phase1.luau')
     Invoke-Checked $luau @('tests/Phase3.luau')
     Invoke-Checked $luau @('tests/Phase4.luau')
+    Invoke-Checked $luau @('tests/Phase5.luau')
+    Invoke-Checked $luau @('tests/Phase6.luau')
+    Invoke-Checked $luau @('tests/Phase7.luau')
+    Invoke-Checked $luau @('tests/Phase8.luau')
+    Invoke-Checked $luau @('tests/Phase9.luau')
+    Invoke-Checked $luau @('tests/Phase10.luau')
+    Invoke-Checked $luau @('tests/Phase11.luau')
+    Invoke-Checked $luau @('tests/Phase12.luau')
+    Invoke-Checked $luau @('tests/Phase13.luau')
+    Invoke-Checked $luau @('tests/Phase14.luau')
+    Invoke-Checked $luau @('tests/Phase15.luau')
+    Invoke-Checked $luau @('tests/Phase16.luau')
+    Invoke-Checked $luau @('tests/Phase17.luau')
+    Invoke-Checked $luau @('tests/Phase18.luau')
+    Invoke-Checked $luau @('tests/Phase19.luau')
+    Invoke-Checked $luau @('tests/Phase20.luau')
+    Invoke-Checked $luau @('tests/Phase21.luau')
+    Invoke-Checked $luau @('tests/Phase22.luau')
     Invoke-Checked $rojo @('sourcemap', '--output', 'sourcemap.json')
     Invoke-Checked $languageServer @(
         'analyze', '--flag:LuauSolverV2=true', '--platform', 'roblox',
@@ -46,6 +64,7 @@ try {
     )
     New-Item -ItemType Directory -Force -Path 'build' | Out-Null
     Invoke-Checked $rojo @('build', '--output', 'build/RelicArena.rbxlx')
+    Invoke-Checked $rojo @('build', 'scripts/practice.project.json', '--output', 'build/Practice.rbxlx')
 }
 finally {
     Pop-Location
